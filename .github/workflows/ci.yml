@@ -4,30 +4,62 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: linux-x64
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.15"
+          enable-cache: true
       - run: uv sync --locked --dev
       - uses: ./.github/actions/setup-godot
-        with:
-          github-token: ${{ github.token }}
       - run: uv run --locked python -m unittest discover -s tests
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv build
-      - name: Build MCP evaluator
+      # MCP Eval resolves from Forgejo; the job token replaces the secret before any project code runs.
+      - id: mcpeval
+        name: Find MCP Eval main
+        env:
+          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
         run: |
-          uv run --locked python evals/evaluator.py build --root "$RUNNER_TEMP/mcp-eval" --branch main
-          echo "MCPEVAL_EXECUTABLE=$RUNNER_TEMP/mcp-eval/bin/mcpeval" >> "$GITHUB_ENV"
+          set -euo pipefail
+          git config --global url."$GITHUB_SERVER_URL/cavi-ai/".insteadOf "https://github.com/cavi-ai/"
+          git config --global "http.$GITHUB_SERVER_URL/.extraHeader" "Authorization: token $TOKEN"
+          sha=$(git ls-remote "$GITHUB_SERVER_URL/cavi-ai/mcp-eval" refs/heads/main | cut -f1)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # A build of MCP Eval main is kept until main moves.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: mcpeval-cache
+        with:
+          path: ~/.cache/mcp-eval
+          key: mcpeval-${{ steps.mcpeval.outputs.sha }}
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        if: steps.mcpeval-cache.outputs.cache-hit != 'true'
+      - name: Build MCP evaluator
+        if: steps.mcpeval-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+          MCPEVAL_SHA: ${{ steps.mcpeval.outputs.sha }}
+        run: uv run --locked python evals/evaluator.py build --root ~/.cache/mcp-eval --rev "$MCPEVAL_SHA"
+      - name: Use MCP evaluator
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          git config --global "http.$GITHUB_SERVER_URL/.extraHeader" "Authorization: token $JOB_TOKEN"
+          echo "MCPEVAL_EXECUTABLE=$HOME/.cache/mcp-eval/bin/mcpeval" >> "$GITHUB_ENV"
           mkdir -p .tmp/evals/evaluator
-          cp "$RUNNER_TEMP/mcp-eval/"{build-record.json,build.stdout,build.stderr,version.stdout,version.stderr,.crates2.json} .tmp/evals/evaluator/
+          cp ~/.cache/mcp-eval/{build-record.json,build.stdout,build.stderr,version.stdout,version.stderr,.crates2.json} .tmp/evals/evaluator/
       - run: uv run --locked python evals/run.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
         if: always()
         with:
           name: godot-mcp-evaluation
@@ -37,7 +69,8 @@ jobs:
 
   pin-consumers:
     needs: [checks]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Called jobs see github.event_name as workflow_call, so only the ref selects main.
+    if: github.ref == 'refs/heads/main'
     permissions: {}
     uses: cavi-ai/mcp-core/.github/workflows/pin-consumers.yml@main
     with:

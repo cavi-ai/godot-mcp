@@ -1,20 +1,19 @@
 name: Install Godot
 description: Install the newest stable Linux editor and verify its checksum.
-inputs:
-  github-token:
-    description: Token for downloading the Godot release assets.
-    required: true
 runs:
   using: composite
   steps:
     - shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
         directory="$(mktemp -d "$RUNNER_TEMP/godot.XXXXXX")"
-        gh release download --repo godotengine/godot --dir "$directory" \
-          --pattern 'Godot_v*-stable_linux.x86_64.zip' --pattern SHA512-SUMS.txt
+        latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/godotengine/godot/releases/latest)
+        tag=${latest##*/}
+        [[ "$tag" =~ ^[0-9.]+-stable$ ]]
+        for asset in "Godot_v${tag}_linux.x86_64.zip" SHA512-SUMS.txt; do
+          curl -fsSL --retry 3 --output "$directory/$asset" \
+            "https://github.com/godotengine/godot/releases/download/$tag/$asset"
+        done
         cd "$directory"
         grep -E '  Godot_v[^ ]+-stable_linux\.x86_64\.zip$' SHA512-SUMS.txt | sha512sum --check --strict
         unzip -q Godot_v*-stable_linux.x86_64.zip

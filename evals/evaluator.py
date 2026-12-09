@@ -23,7 +23,10 @@ def sha(path):
 def source_from_metadata(path):
     installs = json.loads(path.read_text())["installs"]
     entries = [key for key in installs if key.startswith("mcpeval ")]
-    if len(entries) != 1 or "github.com/cavi-ai/mcp-eval" not in entries[0]:
+    if (
+        len(entries) != 1
+        or "github.com/cavi-ai/mcp-eval" not in entries[0]
+    ):
         raise ValueError("Evaluator install metadata lacks its source")
     source = entries[0]
     revision = source.rsplit("#", 1)[-1].removesuffix(")")

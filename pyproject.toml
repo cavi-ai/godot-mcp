@@ -17,9 +17,8 @@ dependencies = ["anyio>=4.5,<5", "cavi-mcp-core>=0.1.4,<0.2", "mcp>=2.3,<3"]
 cavi-godot-mcp = "godot_mcp.server:main"
 
 [project.urls]
-Repository = "https://github.com/cavi-ai/godot-mcp"
-Changelog = "https://github.com/cavi-ai/godot-mcp/blob/main/CHANGELOG.md"
-Issues = "https://github.com/cavi-ai/godot-mcp/issues"
+Homepage = "https://cavi-ai.xyz/products/godot-mcp/"
+Issues = "https://cavi-ai.xyz/about/"
 
 [dependency-groups]
 dev = ["ruff>=0.14,<1"]

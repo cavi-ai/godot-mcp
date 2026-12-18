@@ -25,7 +25,7 @@ def source_from_metadata(path):
     entries = [key for key in installs if key.startswith("mcpeval ")]
     if (
         len(entries) != 1
-        or "git.cavi-ai.xyz/cavi-ai/mcp-eval" not in entries[0]
+        or "github.com/cavi-ai/mcp-eval" not in entries[0]
     ):
         raise ValueError("Evaluator install metadata lacks its source")
     source = entries[0]
@@ -70,7 +70,7 @@ def build(root, revision=None, branch="main"):
         "install",
         "--locked",
         "--git",
-        "https://git.cavi-ai.xyz/cavi-ai/mcp-eval",
+        "https://github.com/cavi-ai/mcp-eval",
         "--rev" if revision else "--branch",
         revision or branch,
         "--root",

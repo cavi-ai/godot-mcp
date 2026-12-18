@@ -39,7 +39,7 @@ class EvaluatorBindingTests(unittest.TestCase):
             binary.parent.mkdir()
             binary.write_bytes(b"first")
             revision = "a" * 40
-            source = f"mcpeval 0.8.0 (git+https://git.cavi-ai.xyz/cavi-ai/mcp-eval?branch=main#{revision})"
+            source = f"mcpeval 0.8.0 (git+https://github.com/cavi-ai/mcp-eval?branch=main#{revision})"
             metadata = root / ".crates2.json"
             metadata.write_text(json.dumps({"installs": {source: {}}}))
             record = {

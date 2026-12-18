@@ -2,7 +2,7 @@
 
 ## Take it for a spin.
 
-![A frog king on a turntable, inspected by an otter curator](https://raw.githubusercontent.com/cavi-ai/godot-mcp/main/assets/godot-mcp-hero.png)
+![A frog king on a turntable, inspected by an otter curator](https://cavi-ai.xyz/docs-assets/godot-mcp/548552de71068c5eee4fa51a580ecb80ac9b8afe/assets/godot-mcp-hero.png)
 
 [![PyPI version](https://img.shields.io/pypi/v/cavi-godot-mcp)](https://pypi.org/project/cavi-godot-mcp/) [![PyPI weekly downloads](https://img.shields.io/pypi/dw/cavi-godot-mcp?label=PyPI%20downloads%2Fweek)](https://pypistats.org/packages/cavi-godot-mcp) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -73,8 +73,8 @@ If inspection fails, preserve the output directory and read its process logs bef
 
 ## Security
 
-The server runs locally over MCP stdio. Report security concerns privately using the [security policy](https://github.com/cavi-ai/godot-mcp/blob/main/SECURITY.md).
+The server runs locally over MCP stdio. Report security concerns privately using the [security policy](https://cavi-ai.xyz/security/).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/cavi-ai/godot-mcp/blob/main/LICENSE).
+MIT. See [LICENSE](LICENSE).

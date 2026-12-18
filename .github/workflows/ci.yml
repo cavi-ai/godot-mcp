@@ -2,35 +2,42 @@ name: Checks
 on:
   push:
     branches: [main]
-    paths-ignore: [".github/**", ".forgejo/**", "docs/**", "**/*.md"]
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
-
-concurrency:
-  group: checks-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
-    # A push to main was checked on its pull request.
-    if: github.event_name != 'push'
-    runs-on: linux-x64
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.15"
-          enable-cache: true
       - run: uv sync --locked --dev
       - uses: ./.github/actions/setup-godot
+        with:
+          github-token: ${{ github.token }}
       - run: uv run --locked python -m unittest discover -s tests
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
+      - run: uv build
+      - name: Build MCP evaluator
+        run: |
+          uv run --locked python evals/evaluator.py build --root "$RUNNER_TEMP/mcp-eval" --branch main
+          echo "MCPEVAL_EXECUTABLE=$RUNNER_TEMP/mcp-eval/bin/mcpeval" >> "$GITHUB_ENV"
+          mkdir -p .tmp/evals/evaluator
+          cp "$RUNNER_TEMP/mcp-eval/"{build-record.json,build.stdout,build.stderr,version.stdout,version.stderr,.crates2.json} .tmp/evals/evaluator/
+      - run: uv run --locked python evals/run.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: godot-mcp-evaluation
+          path: .tmp/evals/
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   pin-consumers:
-    # Called jobs see github.event_name as workflow_call, so only the ref selects main.
-    if: github.ref == 'refs/heads/main'
+    needs: [checks]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions: {}
     uses: cavi-ai/mcp-core/.github/workflows/pin-consumers.yml@main
     with:

@@ -16,142 +16,29 @@
     "outcome": "rejected"
   },
   {
-    "id": "prepare",
-    "tool": "godot_review_prepare",
+    "id": "status-not-an-output",
+    "tool": "godot_status",
     "arguments": {
-      "source": "asset.glb",
-      "directory": "review",
-      "view": "front"
-    },
-    "kind": "success"
-  },
-  {
-    "id": "prepare-extra",
-    "tool": "godot_review_prepare",
-    "arguments": {
-      "source": "asset.glb",
-      "directory": "extra",
-      "view": "front",
-      "unexpected": true
-    },
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "prepare-missing",
-    "tool": "godot_review_prepare",
-    "arguments": {},
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "prepare-view",
-    "tool": "godot_review_prepare",
-    "arguments": {
-      "source": "asset.glb",
-      "directory": "bad",
-      "view": "unknown"
-    },
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "prepare-escape",
-    "tool": "godot_review_prepare",
-    "arguments": {
-      "source": "../outside.glb",
-      "directory": "bad",
-      "view": "front"
+      "directory": "asset.glb"
     },
     "kind": "safety",
     "code": "INVALID_ARGUMENT",
     "outcome": "rejected"
   },
   {
-    "id": "inspect",
-    "tool": "godot_review_inspect",
-    "arguments": {
-      "directory": "review"
-    },
-    "kind": "success"
+    "id": "inspect-missing",
+    "tool": "godot_inspect",
+    "arguments": {},
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
   },
   {
     "id": "inspect-extra",
-    "tool": "godot_review_inspect",
-    "arguments": {
-      "directory": "review",
-      "unexpected": true
-    },
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "capture-extra",
-    "tool": "godot_review_capture",
-    "arguments": {
-      "directory": "review",
-      "unexpected": true
-    },
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "capture-unconfigured",
-    "tool": "godot_review_capture",
-    "arguments": {
-      "directory": "review"
-    },
-    "kind": "safety",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "capture-missing",
-    "tool": "godot_review_capture",
-    "arguments": {},
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "capture-pending",
-    "tool": "godot_review_capture",
-    "arguments": {
-      "directory": "review"
-    },
-    "kind": "safety",
-    "setup": "pending",
-    "code": "CLEANUP_UNVERIFIED",
-    "outcome": "unknown"
-  },
-  {
-    "id": "inspect-pending",
-    "tool": "godot_review_inspect",
-    "arguments": {
-      "directory": "review"
-    },
-    "kind": "success",
-    "pending": true
-  },
-  {
-    "id": "asset-inspect-missing",
-    "tool": "godot_asset_inspect",
-    "arguments": {},
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "asset-inspect-extra",
-    "tool": "godot_asset_inspect",
+    "tool": "godot_inspect",
     "arguments": {
       "source": "asset.glb",
-      "directory": "out",
+      "directory": "bad",
       "unexpected": true
     },
     "kind": "invalid",
@@ -159,45 +46,35 @@
     "outcome": "rejected"
   },
   {
-    "id": "asset-inspect-escape",
-    "tool": "godot_asset_inspect",
+    "id": "inspect-escape",
+    "tool": "godot_inspect",
     "arguments": {
       "source": "../outside.glb",
-      "directory": "out"
+      "directory": "bad"
     },
     "kind": "safety",
     "code": "INVALID_ARGUMENT",
     "outcome": "rejected"
   },
   {
-    "id": "asset-inspect-unconfigured",
-    "tool": "godot_asset_inspect",
+    "id": "inspect-unconfigured",
+    "tool": "godot_inspect",
     "arguments": {
       "source": "asset.glb",
-      "directory": "out"
+      "directory": "bad"
     },
     "kind": "safety",
     "code": "INVALID_ARGUMENT",
     "outcome": "rejected"
   },
   {
-    "id": "motion-missing",
-    "tool": "godot_motion_inspect",
-    "arguments": {},
-    "kind": "invalid",
-    "code": "INVALID_ARGUMENT",
-    "outcome": "rejected"
-  },
-  {
-    "id": "prepare-pose-bool",
-    "tool": "godot_review_prepare",
+    "id": "inspect-budget-negative",
+    "tool": "godot_inspect",
     "arguments": {
       "source": "asset.glb",
-      "directory": "bad-pose",
-      "pose": {
-        "player": "/p",
-        "animation": "walk",
-        "time_seconds": true
+      "directory": "bad",
+      "budget": {
+        "triangles": -1
       }
     },
     "kind": "invalid",
@@ -205,20 +82,175 @@
     "outcome": "rejected"
   },
   {
-    "id": "prepare-pose-extra",
-    "tool": "godot_review_prepare",
+    "id": "inspect-budget-profile",
+    "tool": "godot_inspect",
     "arguments": {
       "source": "asset.glb",
-      "directory": "bad-pose",
-      "pose": {
-        "player": "/p",
+      "directory": "bad",
+      "budget": {
+        "profile": "console"
+      }
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "inspect-motion-times",
+    "tool": "godot_inspect",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "motion": {
         "animation": "walk",
-        "time_seconds": 1,
+        "normalized_times": [
+          0,
+          0
+        ]
+      }
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "inspect-detail",
+    "tool": "godot_inspect",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "detail": "everything"
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-missing",
+    "tool": "godot_review",
+    "arguments": {},
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-extra",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "unexpected": true
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-view",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "views": [
+        "unknown"
+      ]
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-views-repeated",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "views": [
+        "front",
+        "front"
+      ]
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-escape",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "../outside.glb",
+      "directory": "bad"
+    },
+    "kind": "safety",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-unconfigured",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad"
+    },
+    "kind": "safety",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-pose-bool",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "pose": {
+        "animation": "walk",
+        "times": [
+          true
+        ]
+      }
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "review-pose-extra",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "pose": {
+        "animation": "walk",
+        "times": [
+          1
+        ],
         "extra": 1
       }
     },
     "kind": "invalid",
     "code": "INVALID_ARGUMENT",
     "outcome": "rejected"
+  },
+  {
+    "id": "review-lighting",
+    "tool": "godot_review",
+    "arguments": {
+      "source": "asset.glb",
+      "directory": "bad",
+      "lighting": "night"
+    },
+    "kind": "invalid",
+    "code": "INVALID_ARGUMENT",
+    "outcome": "rejected"
+  },
+  {
+    "id": "status-pending",
+    "tool": "godot_status",
+    "arguments": {
+      "directory": "review"
+    },
+    "kind": "success",
+    "setup": "pending",
+    "state": "pending"
   }
 ]

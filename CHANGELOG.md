@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Three tools replace six. `godot_inspect` replaces `godot_asset_inspect` and `godot_motion_inspect`; `godot_review` replaces `godot_review_prepare`, `godot_review_capture` and `godot_review_inspect`; `godot_status` with a `directory` checks any earlier output.
+- `godot_review` renders and returns its pictures in one call, and the same call continues an interrupted review.
+- Results hold workspace-relative paths and summaries; an inspection summary stays under 16,000 characters and counts what it leaves out. `detail: "full"` returns the complete reports, which are always saved.
+- A Godot error fails the call at once with Godot's message, also when Godot exits normally, and the capture stops as soon as the scene reports one.
+- `player` is needed only when the scene has more than one AnimationPlayer.
+- Motion `qa` covers every node and bone. Samples list at most 256 nodes and bones with totals and truncation flags, or only the bones named in `bones`.
+- Skinned bounds over a clip use an even subset of frames on dense meshes, reported as `extent_frames`.
+- Rigged and animated GLBs render in their imported rest pose when no `pose` is given.
+- Tools are also found as `godot4`, `chromium-browser`, `google-chrome`, `google-chrome-stable` and `nodejs` on `PATH`.
+- Requires `cavi-mcp-core[media]>=0.1.8`.
+
+### Added
+
+- `godot_review` takes 1–3 `views` and a `pose` with 1–9 `times`, up to nine images per call.
+- `godot_inspect` takes `baseline`, an earlier inspection, and reports the metrics, bounds, meshes, materials and clips that changed.
+- `budget.profile`: `mobile`, `desktop`, `scene-item` or `banner` limits from the Khronos 3D Commerce Publishing Guidelines 1.0.
+- Embedded WebP and KTX2 images through `EXT_texture_webp` and `KHR_texture_basisu`.
+- `godot_status` lists each tool's path and version, or how to install it.
+- Surfaces without normals, vertex colors or a material render in clay shading, counted as `clay_surfaces`.
+
+### Removed
+
+- The `view` and `all_views` review arguments, `cleanup_pending`, `geometry_preview_surfaces`, and the motion `linear_proof` and `angular_proof` fields.
+
 ## 0.2.0 - 2026-11-22
 
 ### Added

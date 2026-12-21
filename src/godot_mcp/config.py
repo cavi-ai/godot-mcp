@@ -2,6 +2,7 @@
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,11 +13,14 @@ TEMPLATE = "CAVI_GODOT_WEB_TEMPLATE"
 CHROMIUM = "CAVI_CHROMIUM_BIN"
 NODE = "CAVI_NODE_BIN"
 REVIEW_TOOLS = (GODOT, TEMPLATE, CHROMIUM, NODE)
-# Each executable's default install and its command name on PATH.
+# Each executable's default install and its command names on PATH, in order.
 EXECUTABLES = {
-    GODOT: (Path("/Applications/Godot.app"), "godot"),
-    CHROMIUM: (Path("/Applications/Google Chrome.app"), "chromium"),
-    NODE: (Path("/opt/homebrew/bin/node"), "node"),
+    GODOT: (Path("/Applications/Godot.app"), ("godot", "godot4")),
+    CHROMIUM: (
+        Path("/Applications/Google Chrome.app"),
+        ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"),
+    ),
+    NODE: (Path("/opt/homebrew/bin/node"), ("node", "nodejs")),
 }
 WEB_TEMPLATE = "web_nothreads_release.zip"
 VERSION = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?(?:\.([a-z]+\d*))?")
@@ -30,13 +34,20 @@ def export_templates():
     return Path(data) / "godot/export_templates"
 
 
-def web_template(godot):
-    """The installed single-threaded Web template for the editor's version, if exactly one."""
+def editor_version(godot):
+    """The editor's version as its template directory spells it, and its status if known."""
     match = VERSION.match(apps.version(godot) or "") if godot else None
     if match is None:
-        return None
+        return None, None
     major, minor, patch, status = match.groups()
-    number = f"{major}.{minor}" + (f".{patch}" if patch and patch != "0" else "")
+    return f"{major}.{minor}" + (f".{patch}" if patch and patch != "0" else ""), status
+
+
+def web_template(godot):
+    """The installed single-threaded Web template for the editor's version, if exactly one."""
+    number, status = editor_version(godot)
+    if number is None:
+        return None
     name = re.compile(re.escape(number) + r"\.([a-z]+\d*)")
     found = [
         path / WEB_TEMPLATE
@@ -54,15 +65,61 @@ def locate(name):
         value = os.environ.get(TEMPLATE)
         path = Path(value).expanduser() if value else web_template(locate(GODOT))
     else:
-        default, command = EXECUTABLES[name]
-        path = apps.find_executable(default, command, name, None).path
+        default, commands = EXECUTABLES[name]
+        found = (
+            apps.find_executable(default, command, name, None).path
+            for command in commands
+        )
+        path = next((path for path in found if path is not None), None)
     if path is None or not path.is_file():
         return None
     return path.resolve()
 
 
-def available():
-    return {name: locate(name) is not None for name in REVIEW_TOOLS}
+def version(name, path):
+    if name == TEMPLATE:
+        folder = path.parent.name
+        return folder if VERSION.fullmatch(folder) else None
+    if name != NODE:
+        return apps.version(path)
+    try:
+        reply = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=10, check=True
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    return reply.stdout.strip().removeprefix("v") or None
+
+
+def fix(name):
+    """How to make a missing tool available."""
+    if name == TEMPLATE:
+        number, status = editor_version(locate(GODOT))
+        if number is None:
+            return "Install Godot, then its export templates, or set " + TEMPLATE
+        return (
+            f"Install the {number}.{status or 'stable'} export templates from Godot's"
+            f" Editor menu, or set {TEMPLATE} to its {WEB_TEMPLATE}"
+        )
+    product = {
+        GODOT: "Godot 4",
+        CHROMIUM: "Chrome or Chromium",
+        NODE: "Node.js 22 or newer",
+    }[name]
+    return f"Install {product}, or set {name}"
+
+
+def status():
+    """Each tool's file and version, or how to get it."""
+    result = {}
+    for name in REVIEW_TOOLS:
+        path = locate(name)
+        result[name] = (
+            {"found": False, "fix": fix(name)}
+            if path is None
+            else {"found": True, "path": str(path), "version": version(name, path)}
+        )
+    return result
 
 
 def tools(names=REVIEW_TOOLS):
@@ -70,7 +127,5 @@ def tools(names=REVIEW_TOOLS):
     found = {name: locate(name) for name in names}
     missing = [name for name, path in found.items() if path is None]
     if missing:
-        raise ValueError(
-            "Review tools not found; install them or set " + ", ".join(missing)
-        )
+        raise ValueError("Tools not found. " + ". ".join(map(fix, missing)))
     return found

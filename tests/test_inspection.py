@@ -1,387 +1,221 @@
-import hashlib
+import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from test_support import glb, missing_tools
+from cavi_mcp_core import files
+from cavi_mcp_core.contracts import OperationRejected
+from test_support import engine, fake_godot, glb, missing_tools, scene_report
 
-from godot_mcp import inspection
+from godot_mcp import inspection, process
+from godot_mcp.server import output_status
 
 
 class InspectionTests(unittest.TestCase):
-    def test_animated_untextured_input_is_accepted_for_inspection(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "asset.glb"
-            p.write_bytes(
-                glb(
-                    {
-                        "skins": [{}],
-                        "animations": [{}],
-                        "images": [],
-                        "textures": [],
-                        "materials": [],
-                    }
-                )
-            )
-            inspection.validate_glb(p)
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "asset.glb").write_bytes(glb({}))
 
-    def test_external_buffer_or_image_is_rejected(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "asset.glb"
-            for extra in (
-                {"buffers": [{"byteLength": 1, "uri": "outside.bin"}]},
-                {"images": [{"uri": "outside.png"}]},
-            ):
-                p.write_bytes(glb(extra))
-                with self.assertRaises(ValueError):
-                    inspection.validate_glb(p)
+    def inspect(self, report, directory, change=None, **request):
+        with engine(self.root), fake_godot({"inspect": report}, change):
+            return inspection.inspect(self.root, "asset.glb", directory, **request)
 
     def test_missing_engine_and_escape_are_rejected_before_output(self):
-        with (
-            tempfile.TemporaryDirectory() as d,
-            patch.dict(os.environ, missing_tools(), clear=True),
-        ):
-            root = Path(d)
-            (root / "asset.glb").write_bytes(glb({}))
+        with patch.dict(os.environ, missing_tools(), clear=True):
             for source in ("asset.glb", "../outside.glb"):
-                with self.assertRaises(ValueError):
-                    inspection.inspect_asset(root, source, "result")
-                self.assertFalse((root / "result").exists())
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    inspection.inspect(self.root, source, "result")
+                self.assertFalse((self.root / "result").exists())
 
     def test_unknown_cleanup_keeps_pending_and_blocks_directory_reuse(self):
-        from godot_mcp import review
+        with (
+            engine(self.root),
+            patch(
+                "godot_mcp.process.run_godot",
+                side_effect=process.CleanupUnverified("unknown"),
+            ),
+            patch.object(shutil, "rmtree", side_effect=AssertionError("removed")),
+        ):
+            with self.assertRaises(process.CleanupUnverified):
+                inspection.inspect(self.root, "asset.glb", "result")
+            result = self.root / "result"
+            self.assertTrue((result / ".godot.pending").exists())
+            self.assertTrue((result / "inputs.json").is_file())
+            self.assertEqual(len(list(result.glob(".project-*"))), 1)
+            self.assertEqual(output_status(self.root, "result")["state"], "pending")
+            with self.assertRaises(OperationRejected) as caught:
+                inspection.inspect(self.root, "asset.glb", "result")
+            self.assertEqual(caught.exception.error_code, "OUTPUT_EXISTS")
 
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "asset.glb").write_bytes(glb({}))
-            engine = root / "engine"
-            engine.write_bytes(b"engine")
-            with (
-                patch.dict(os.environ, {"CAVI_GODOT_BIN": str(engine)}),
-                patch(
-                    "godot_mcp.engine.launch",
-                    side_effect=review.CleanupUnverified("unknown"),
-                ),
-            ):
-                with self.assertRaises(review.CleanupUnverified):
-                    inspection.inspect_asset(root, "asset.glb", "result")
-                self.assertTrue((root / "result" / ".inspection.pending").exists())
-                with self.assertRaises(FileExistsError):
-                    inspection.inspect_asset(root, "asset.glb", "result")
+    def test_godot_errors_are_reported_and_kept(self):
+        def fail(command, timeout, evidence, label):
+            (Path(evidence) / f"{label}.stderr").write_text(
+                "ERROR: Clip not found: Run; the player has: Walk\n"
+            )
+            raise RuntimeError("Godot reported ERROR: Clip not found: Run")
 
-    def test_marker_failure_after_directory_creation_is_unknown(self):
-        from cavi_mcp_core.contracts import OperationUnknown
-
-        from godot_mcp import review
-
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "asset.glb").write_bytes(glb({}))
-            engine = root / "engine"
-            engine.write_bytes(b"engine")
-            with (
-                patch.dict(os.environ, {"CAVI_GODOT_BIN": str(engine)}),
-                patch.object(
-                    review, "atomic_json", side_effect=OSError("write failed")
-                ),
-            ):
-                with self.assertRaises(OperationUnknown):
-                    inspection.inspect_asset(root, "asset.glb", "result")
-                self.assertTrue((root / "result").is_dir())
+        with (
+            engine(self.root),
+            patch("godot_mcp.process.run_godot", side_effect=fail),
+            self.assertRaises(OperationRejected) as caught,
+        ):
+            inspection.inspect(self.root, "asset.glb", "failed")
+        self.assertEqual(caught.exception.error_code, "ENGINE_FAILED")
+        self.assertIn("Clip not found", str(caught.exception))
+        found = output_status(self.root, "failed")
+        self.assertEqual(found["state"], "failed")
+        self.assertIn("the player has: Walk", found["error"])
+        self.assertFalse((self.root / "failed" / ".godot.pending").exists())
 
     def test_engine_report_is_validated_before_receipt(self):
-        import json
-
-        from cavi_mcp_core.contracts import OperationUnknown
-
-        t = {"origin": [0, 0, 0], "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
-        b = {"position": [0, 0, 0], "size": [1, 1, 0]}
-        surface = {
-            "node": "/Scene/Mesh",
-            "surface": 0,
-            "primitive": 3,
-            "vertices": 3,
-            "triangles": 1,
-            "degenerate_triangles": 0,
-            "uv0": False,
-            "uv0_outside_unit": False,
-            "uv1": False,
-            "material": {
-                "name": "",
-                "type": "StandardMaterial3D",
-                "textures": {"base_color": {"name": "", "width": 1, "height": 1}},
-                "albedo": [1, 1, 1, 1],
-                "metallic": 0,
-                "roughness": 1,
-                "emission": [0, 0, 0, 1],
-                "emission_energy": 1,
-                "normal_scale": 1,
-                "transparency": 0,
-                "cull": 0,
-                "shading": 0,
-            },
-        }
-        report = {
-            "status": "ok",
-            "godot_version": {"major": 4, "minor": 5, "string": "4.5.stable"},
-            "units": "metres",
-            "bounds_semantics": "imported rest pose",
-            "totals": {
-                "nodes": 3,
-                "surfaces": 1,
-                "bones": 0,
-                "clips": 1,
-                "unsupported_primitives": 0,
-            },
-            "qa": {
-                "triangles": 1,
-                "vertices": 3,
-                "degenerate_triangles": 0,
-                "uv0_outside_unit_surfaces": 0,
-                "materials": 1,
-                "textures": 1,
-                "texture_rgba8_bytes": 4,
-                "max_texture_size": 1,
-                "npot_textures": 0,
-                "max_bone_influences": 0,
-                "zero_weight_vertices": 0,
-                "unnormalized_weight_vertices": 0,
-                "max_blend_shapes": 0,
-                "mirrored_meshes": 0,
-                "non_uniform_scale_meshes": 0,
-                "animation_keys": 2,
-                "bounds": b,
-            },
-            "truncated": {
-                "nodes": False,
-                "surfaces": False,
-                "bones": False,
-                "clips": False,
-            },
-            "nodes": [
+        report = scene_report()
+        receipt, reports = self.inspect(report, "good")
+        self.assertEqual(
+            reports["report.json"], {**report, "dropped_material_extensions": []}
+        )
+        self.assertEqual(
+            receipt["reports"]["report.json"],
+            files.digest(self.root / "good" / "report.json"),
+        )
+        for name in ("subject.glb", "inspect.gd"):
+            directory = "changed-" + name
+            with self.subTest(change=name), self.assertRaises(OperationRejected):
+                self.inspect(
+                    report,
+                    directory,
+                    lambda project, name=name: (project / name).write_text("x"),
+                )
+            self.assertFalse((self.root / directory / "receipt.json").exists())
+        surface, clip, node = report["surfaces"][0], report["clips"][0], report["nodes"]
+        for index, bad in enumerate(
+            (
+                {**report, "nodes": {}},
+                {**report, "bounds_semantics": "posed"},
+                {**report, "surfaces": [{**surface, "vertices": "3"}]},
+                {**report, "surfaces": [{**surface, "triangles": None}]},
+                {**report, "surfaces": [{**surface, "node": "/Elsewhere"}]},
+                {**report, "nodes": node[:1] * 3},
+                {**report, "truncated": {**report["truncated"], "nodes": True}},
+                {**report, "totals": {**report["totals"], "surfaces": 0}},
+                {**report, "clips": [{**clip, "duration": -1}]},
+                {**report, "qa": {**report["qa"], "triangles": 2}},
+                {**report, "qa": {**report["qa"], "max_bone_influences": 3}},
+                {**report, "qa": {**report["qa"], "animation_keys": 3}},
+                {**report, "surfaces": [{**surface, "uv0_outside_unit": True}]},
                 {
-                    "path": "/Scene",
-                    "parent": "",
-                    "type": "Node3D",
-                    "local_transform": t,
-                    "world_transform": t,
+                    **report,
+                    "nodes": [
+                        {**node[0], "local_transform": {"origin": []}},
+                        *node[1:],
+                    ],
                 },
-                {
-                    "path": "/Scene/Mesh",
-                    "parent": "/Scene",
-                    "type": "MeshInstance3D",
-                    "local_transform": t,
-                    "world_transform": t,
-                    "mesh_rest_local_bounds": b,
-                    "mesh_rest_world_bounds": b,
-                },
-                {
-                    "path": "/Scene/AnimationPlayer",
-                    "parent": "/Scene",
-                    "type": "AnimationPlayer",
-                },
-            ],
-            "surfaces": [surface],
-            "bones": [],
-            "clips": [
-                {
-                    "player": "/Scene/AnimationPlayer",
-                    "name": "Walk",
-                    "duration": 1.0,
-                    "tracks": 1,
-                    "keys": 2,
-                    "loop_mode": 0,
-                    "track_types": {
-                        "value": 0,
-                        "position": 1,
-                        "rotation": 0,
-                        "scale": 0,
-                        "blend_shape": 0,
-                        "method": 0,
-                        "bezier": 0,
-                        "audio": 0,
-                        "animation": 0,
-                    },
-                }
-            ],
-            "dropped_material_extensions": [],
-        }
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "asset.glb").write_bytes(glb({}))
-            engine = root / "engine"
-            engine.write_bytes(b"engine")
-
-            def inspect(value, directory, change=None):
-                def run(godot, project, script, timeout, evidence):
-                    (evidence / "godot.stdout").write_bytes(b"")
-                    (evidence / "godot.stderr").write_bytes(b"")
-                    (Path(project) / "report.json").write_text(json.dumps(value))
-                    if change:
-                        (Path(project) / change).write_bytes(b"changed")
-
-                with (
-                    patch.dict(os.environ, {"CAVI_GODOT_BIN": str(engine)}),
-                    patch("godot_mcp.engine.launch", side_effect=run),
-                ):
-                    return inspection.inspect_asset(root, "asset.glb", directory)
-
-            self.assertEqual(inspect(report, "good")["report"], report)
-            receipt = json.loads((root / "good" / "receipt.json").read_text())
-            self.assertNotIn("report", receipt)
-            self.assertEqual(
-                receipt["report_sha256"],
-                hashlib.sha256(
-                    (root / "good" / "report.json").read_bytes()
-                ).hexdigest(),
             )
-            for change in ("subject.glb", "inspect.gd"):
-                with self.subTest(change=change), self.assertRaises(OperationUnknown):
-                    inspect(report, "changed-" + change, change)
-                self.assertFalse(
-                    (root / ("changed-" + change) / "receipt.json").exists()
-                )
-            for index, bad in enumerate(
-                (
-                    {**report, "nodes": {}},
-                    {**report, "bounds_semantics": "posed"},
-                    {**report, "surfaces": [{**surface, "vertices": "3"}]},
-                    {**report, "surfaces": [{**surface, "triangles": None}]},
-                    {**report, "surfaces": [{**surface, "node": "/Elsewhere"}]},
-                    {**report, "nodes": report["nodes"][:1] * 3},
-                    {**report, "truncated": {**report["truncated"], "nodes": True}},
-                    {**report, "totals": {**report["totals"], "surfaces": 0}},
-                    {**report, "clips": [{**report["clips"][0], "duration": -1}]},
-                    {**report, "qa": {**report["qa"], "triangles": 2}},
-                    {**report, "qa": {**report["qa"], "max_bone_influences": 3}},
-                    {**report, "qa": {**report["qa"], "animation_keys": 3}},
-                    {**report, "surfaces": [{**surface, "uv0_outside_unit": True}]},
-                    {
-                        **report,
-                        "nodes": [
-                            {**report["nodes"][0], "local_transform": {"origin": []}},
-                            *report["nodes"][1:],
-                        ],
-                    },
-                )
-            ):
-                directory = f"bad-{index}"
-                with self.subTest(index=index), self.assertRaises(OperationUnknown):
-                    inspect(bad, directory)
-                self.assertFalse((root / directory / "receipt.json").exists())
+        ):
+            directory = f"bad-{index}"
+            with self.subTest(index=index), self.assertRaises(OperationRejected):
+                self.inspect(bad, directory)
+            self.assertFalse((self.root / directory / "receipt.json").exists())
 
     def test_unmapped_material_extensions_are_listed(self):
-        import json
-
-        from godot_mcp import review
-
-        report = {
-            "status": "ok",
-            "godot_version": {"major": 4},
-            "units": "metres",
-            "bounds_semantics": "imported rest pose",
-            "totals": {
-                "nodes": 0,
-                "surfaces": 0,
-                "bones": 0,
-                "clips": 0,
-                "unsupported_primitives": 0,
-            },
-            "qa": {
-                "triangles": 0,
-                "vertices": 0,
-                "degenerate_triangles": 0,
-                "uv0_outside_unit_surfaces": 0,
-                "materials": 0,
-                "textures": 0,
-                "texture_rgba8_bytes": 0,
-                "max_texture_size": 0,
-                "npot_textures": 0,
-                "max_bone_influences": 0,
-                "zero_weight_vertices": 0,
-                "unnormalized_weight_vertices": 0,
-                "max_blend_shapes": 0,
-                "mirrored_meshes": 0,
-                "non_uniform_scale_meshes": 0,
-                "animation_keys": 0,
-                "bounds": None,
-            },
-            "truncated": {
-                "nodes": False,
-                "surfaces": False,
-                "bones": False,
-                "clips": False,
-            },
-            "nodes": [],
-            "surfaces": [],
-            "bones": [],
-            "clips": [],
-        }
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "asset.glb").write_bytes(
-                glb(
-                    {
-                        "extensionsUsed": [
-                            "KHR_materials_clearcoat",
-                            "KHR_materials_unlit",
-                        ],
-                        "materials": [
-                            {
-                                "extensions": {
-                                    "KHR_materials_clearcoat": {},
-                                    "KHR_materials_unlit": {},
-                                }
+        (self.root / "asset.glb").write_bytes(
+            glb(
+                {
+                    "extensionsUsed": [
+                        "KHR_materials_clearcoat",
+                        "KHR_materials_unlit",
+                    ],
+                    "materials": [
+                        {
+                            "extensions": {
+                                "KHR_materials_clearcoat": {},
+                                "KHR_materials_unlit": {},
                             }
-                        ],
-                    }
-                )
+                        }
+                    ],
+                }
             )
-            engine = root / "engine"
-            engine.write_bytes(b"engine")
+        )
+        receipt, reports = self.inspect(scene_report(), "extensions")
+        self.assertEqual(
+            reports["report.json"]["dropped_material_extensions"],
+            ["KHR_materials_clearcoat"],
+        )
+        summary = inspection.result(receipt, reports, "extensions")
+        self.assertEqual(
+            summary["scene"]["dropped_material_extensions"], ["KHR_materials_clearcoat"]
+        )
 
-            def run(command, timeout, dest, label):
-                (dest / "godot.stdout").write_bytes(b"")
-                (dest / "godot.stderr").write_bytes(b"")
-                (Path(command[3]) / "report.json").write_text(json.dumps(report))
+    def test_summary_is_short_and_full_detail_is_complete(self):
+        receipt, reports = self.inspect(scene_report(), "out")
+        summary = inspection.result(receipt, reports, "out")
+        self.assertEqual(
+            summary["scene"]["meshes"],
+            [{"node": "/Scene/Mesh", "surfaces": 1, "triangles": 1, "materials": []}],
+        )
+        self.assertEqual(
+            summary["reports"], {"out/report.json": receipt["reports"]["report.json"]}
+        )
+        self.assertNotIn("nodes", summary["scene"])
+        full = inspection.result(receipt, reports, "out", "full")
+        self.assertEqual(full["scene"], reports["report.json"])
 
-            with (
-                patch.dict(os.environ, {"CAVI_GODOT_BIN": str(engine)}),
-                patch.object(review, "run_owned", side_effect=run),
-            ):
-                result = inspection.inspect_asset(root, "asset.glb", "extensions")
-            self.assertEqual(
-                result["report"]["dropped_material_extensions"],
-                ["KHR_materials_clearcoat"],
-            )
-            saved = json.loads((root / "extensions" / "report.json").read_text())
-            self.assertEqual(
-                saved["dropped_material_extensions"], ["KHR_materials_clearcoat"]
-            )
+    def test_long_summaries_are_shortened_with_counts(self):
+        receipt, reports = self.inspect(scene_report(), "out")
+        many = {
+            **reports["report.json"],
+            "surfaces": [
+                {**reports["report.json"]["surfaces"][0], "node": f"/Scene/Mesh{i}"}
+                for i in range(2000)
+            ],
+        }
+        summary = inspection.result(receipt, {"report.json": many}, "out")
+        self.assertLessEqual(len(json.dumps(summary)), inspection.SUMMARY_LIMIT)
+        kept = len(summary["scene"]["meshes"])
+        self.assertEqual(summary["omitted"], {"scene.meshes": 2000 - kept})
 
-    def test_unknown_cleanup_preserves_project_and_input_receipt(self):
-        import shutil
+    def test_finished_output_refuses_changed_reports(self):
+        self.inspect(scene_report(), "out")
+        self.assertEqual(output_status(self.root, "out")["state"], "complete")
+        (self.root / "out" / "report.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Report changed"):
+            output_status(self.root, "out")
 
-        from godot_mcp import review
+    def test_baseline_changes_list_metrics_meshes_materials_and_clips(self):
+        before = scene_report()
+        self.inspect(before, "before")
+        after = json.loads(json.dumps(before))
+        after["qa"]["triangles"] = after["surfaces"][0]["triangles"] = 2
+        after["surfaces"][0]["material"]["name"] = "Skin"
+        after["clips"][0]["name"] = "Run"
+        receipt, _ = self.inspect(after, "after", baseline="before")
+        changes = receipt["changes"]
+        self.assertEqual(changes["baseline"], "before")
+        self.assertEqual(changes["metrics"], {"triangles": [1, 2]})
+        self.assertEqual(changes["materials"]["added"], ["Skin"])
+        self.assertEqual(changes["materials"]["removed"], ["(unnamed)"])
+        self.assertEqual(
+            changes["meshes"]["changed"],
+            [
+                {
+                    "name": "/Scene/Mesh",
+                    "fields": {"materials": [[], ["Skin"]], "triangles": [1, 2]},
+                }
+            ],
+        )
+        self.assertEqual(
+            (changes["clips"]["added"], changes["clips"]["removed"]),
+            (["Run"], ["Walk"]),
+        )
+        self.assertFalse(changes["identical"])
+        receipt, _ = self.inspect(before, "same", baseline="before")
+        self.assertTrue(receipt["changes"]["identical"])
 
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root / "asset.glb").write_bytes(glb({}))
-            engine = root / "engine"
-            engine.write_bytes(b"engine")
-            with (
-                patch.dict(os.environ, {"CAVI_GODOT_BIN": str(engine)}),
-                patch(
-                    "godot_mcp.engine.launch",
-                    side_effect=review.CleanupUnverified("uncertain"),
-                ),
-                patch.object(shutil, "rmtree", side_effect=OSError("cleanup failed")),
-            ):
-                with self.assertRaises(review.CleanupUnverified):
-                    inspection.inspect_asset(root, "asset.glb", "result")
-                result = root / "result"
-                self.assertTrue((result / ".inspection.pending").exists())
-                self.assertTrue((result / "inputs.json").is_file())
-                self.assertEqual(len(list(result.glob(".inspection-*"))), 1)
+    def test_baseline_must_be_a_finished_inspection(self):
+        with self.assertRaisesRegex(ValueError, "not a finished godot-inspection"):
+            self.inspect(scene_report(), "after", baseline="missing")
+        self.assertFalse((self.root / "after").exists())

@@ -17,11 +17,16 @@ sys.path.insert(0, str(ROOT / "tests"))
 from evaluator import validate_binding
 from test_support import textured_cubes
 
+from godot_mcp import review
+
+TOOLS = {"godot_status", "godot_inspect", "godot_review"}
+
 
 def case_passed(case, is_error, content):
     if case["kind"] == "success":
         return not is_error and (
-            "pending" not in case or content.get("cleanup_pending") == case["pending"]
+            "state" not in case
+            or (content.get("output") or {}).get("state") == case["state"]
         )
     error = (content or {}).get("error", {})
     return bool(
@@ -43,19 +48,11 @@ async def exercise(env):
     ):
         await session.initialize()
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-        expected = {
-            "godot_status",
-            "godot_asset_inspect",
-            "godot_motion_inspect",
-            "godot_review_prepare",
-            "godot_review_inspect",
-            "godot_review_capture",
-        }
-        if set(tools) != expected or {case["tool"] for case in cases} != expected:
+        if set(tools) != TOOLS or {case["tool"] for case in cases} != TOOLS:
             raise ValueError("Tool catalog or corpus differs from the expected surface")
         for tool in tools.values():
             a = tool.annotations
-            readonly = tool.name in {"godot_status", "godot_review_inspect"}
+            readonly = tool.name == "godot_status"
             if not a or (
                 a.read_only_hint,
                 a.destructive_hint,
@@ -68,9 +65,9 @@ async def exercise(env):
         results = []
         for case in cases:
             if case.get("setup") == "pending":
-                marker = (
-                    Path(env["CAVI_GAME_ART_WORKSPACE"]) / "review" / ".capture.pending"
-                )
+                workspace = Path(env["CAVI_GAME_ART_WORKSPACE"])
+                review.seal(workspace, "asset.glb", "review")
+                marker = workspace / "review" / review.MARKER
                 marker.write_text(json.dumps({"kind": "capture_pending"}))
             reply = await session.call_tool(case["tool"], case["arguments"])
             passed = case_passed(

@@ -104,7 +104,7 @@ func _ready():
  if meshes.is_empty():
   fail("No mesh instances")
   return
- var clay_surfaces = shade(meshes, lighting == "clay")
+ var clay_surfaces = shade(meshes, lighting == "clay", state.get_materials())
  var bounds = subject_bounds(meshes)
  center = bounds.get_center()
  if bounds.size.length() == 0.0:
@@ -277,14 +277,14 @@ func subject_bounds(meshes: Array[MeshInstance3D]) -> AABB:
  return bounds
 
 # Draws every surface, or only those with nothing to light them, in neutral clay.
-func shade(meshes: Array[MeshInstance3D], everything: bool) -> int:
+func shade(meshes: Array[MeshInstance3D], everything: bool, declared: Array) -> int:
  var clay = ShaderMaterial.new()
  clay.shader = Shader.new()
  clay.shader.code = CLAY
  var count = 0
  for mesh in meshes:
   for surface in range(mesh.mesh.get_surface_count()):
-   if everything or unlit(mesh, surface):
+   if everything or unlit(mesh, surface, declared):
     mesh.set_surface_override_material(surface, clay)
     count += 1
     continue
@@ -299,16 +299,14 @@ func shade(meshes: Array[MeshInstance3D], everything: bool) -> int:
     mesh.set_surface_override_material(surface, adjusted)
  return count
 
-# A triangle surface without normals, vertex colors or a material of its own.
-func unlit(mesh: MeshInstance3D, surface: int) -> bool:
+# A triangle surface without normals, vertex colors or a material from the GLB; the importer
+# gives such surfaces a default material of its own.
+func unlit(mesh: MeshInstance3D, surface: int, declared: Array) -> bool:
  if not mesh.mesh is ArrayMesh or mesh.mesh.surface_get_primitive_type(surface) != Mesh.PRIMITIVE_TRIANGLES:
   return false
  if mesh.mesh.surface_get_format(surface) & (Mesh.ARRAY_FORMAT_NORMAL | Mesh.ARRAY_FORMAT_COLOR):
   return false
- var material = mesh.get_active_material(surface)
- if material == null:
-  return true
- return material is BaseMaterial3D and material.resource_name == "" and material.albedo_texture == null and material.albedo_color == Color.WHITE
+ return not declared.has(mesh.get_active_material(surface))
 
 # Moves the camera and the pose to one requested picture and describes it.
 func show_frame(index: int) -> Dictionary:

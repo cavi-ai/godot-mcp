@@ -11,7 +11,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_support import missing_tools, textured_cubes
 
-from godot_mcp import config
+from godot_mcp import config, review
 from godot_mcp.server import mcp
 
 TOOLS = {"godot_status", "godot_inspect", "godot_review"}
@@ -156,13 +156,14 @@ class McpContractTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "asset.glb").write_bytes(textured_cubes())
-            from godot_mcp import review
-
+            tool = root / "tool"
+            tool.write_text("tool")
             review.seal(root, "asset.glb", "review")
             (root / "review" / review.MARKER).write_text(
                 json.dumps({"kind": "capture_pending"})
             )
-            async with Session(root) as session:
+            tools = dict.fromkeys(config.REVIEW_TOOLS, str(tool))
+            async with Session(root, **tools) as session:
                 status = await session.call_tool(
                     "godot_status", {"directory": "review"}
                 )

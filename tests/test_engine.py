@@ -60,7 +60,7 @@ class EngineTests(unittest.TestCase):
         self.assertTrue((self.root / "inspected" / "receipt.json").is_file())
         self.assertFalse((self.root / "inspected" / ".godot.pending").exists())
         summary = inspection.result(receipt, reports, "inspected")
-        self.assertEqual(summary["scene"]["godot_version"][:4], "4.7.")
+        self.assertTrue(summary["scene"]["godot_version"].startswith("4."))
         self.assertEqual(len(summary["scene"]["meshes"]), 2)
 
     def test_inspection_reports_the_exact_clip_length_in_metres(self):

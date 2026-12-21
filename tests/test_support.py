@@ -1,13 +1,208 @@
 import json
+import os
 import struct
 import zlib
+from pathlib import Path
+from unittest.mock import patch
 
-from godot_mcp.config import REVIEW_TOOLS
+from godot_mcp.config import GODOT, REVIEW_TOOLS
+
+IDENTITY = {"origin": [0, 0, 0], "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+STILL = {"value": 0, "path": None, "bone": None}
 
 
 def missing_tools():
     """Tool variables naming no file, so installed tools are not found instead."""
     return dict.fromkeys(REVIEW_TOOLS, "/nonexistent/tool")
+
+
+def engine(root):
+    """An environment naming a stand-in Godot file inside ``root``."""
+    path = Path(root) / "engine"
+    path.write_bytes(b"engine")
+    return patch.dict(os.environ, {GODOT: str(path)})
+
+
+def fake_godot(reports, change=None):
+    """Replace Godot runs with writing ``reports[label]`` as the script's report.
+
+    ``change(project)`` runs after the report is written, as a concurrent edit would.
+    """
+
+    def run(command, timeout, evidence, label):
+        project = Path(command[3])
+        for stream in ("stdout", "stderr"):
+            (Path(evidence) / f"{label}.{stream}").write_bytes(b"")
+        (project / "report.json").write_text(json.dumps(reports[label]))
+        if change is not None:
+            change(project)
+        return ""
+
+    return patch("godot_mcp.process.run_godot", side_effect=run)
+
+
+def scene_report():
+    """A valid inspect.gd report: one textured triangle and one clip."""
+    bounds = {"position": [0, 0, 0], "size": [1, 1, 0]}
+    material = {
+        "name": "",
+        "type": "StandardMaterial3D",
+        "textures": {"base_color": {"name": "", "width": 1, "height": 1}},
+        "albedo": [1, 1, 1, 1],
+        "metallic": 0,
+        "roughness": 1,
+        "emission": [0, 0, 0, 1],
+        "emission_energy": 1,
+        "normal_scale": 1,
+        "transparency": 0,
+        "cull": 0,
+        "shading": 0,
+    }
+    tracks = dict.fromkeys(
+        (
+            "value",
+            "position",
+            "rotation",
+            "scale",
+            "blend_shape",
+            "method",
+            "bezier",
+            "audio",
+            "animation",
+        ),
+        0,
+    )
+    return {
+        "status": "ok",
+        "godot_version": {"major": 4, "minor": 7, "string": "4.7.2-stable"},
+        "units": "metres",
+        "bounds_semantics": "imported rest pose",
+        "totals": {
+            "nodes": 3,
+            "surfaces": 1,
+            "bones": 0,
+            "clips": 1,
+            "unsupported_primitives": 0,
+        },
+        "qa": {
+            "triangles": 1,
+            "vertices": 3,
+            "degenerate_triangles": 0,
+            "uv0_outside_unit_surfaces": 0,
+            "materials": 1,
+            "textures": 1,
+            "texture_rgba8_bytes": 4,
+            "max_texture_size": 1,
+            "npot_textures": 0,
+            "max_bone_influences": 0,
+            "zero_weight_vertices": 0,
+            "unnormalized_weight_vertices": 0,
+            "max_blend_shapes": 0,
+            "mirrored_meshes": 0,
+            "non_uniform_scale_meshes": 0,
+            "animation_keys": 2,
+            "bounds": bounds,
+        },
+        "truncated": dict.fromkeys(("nodes", "surfaces", "bones", "clips"), False),
+        "nodes": [
+            {
+                "path": "/Scene",
+                "parent": "",
+                "type": "Node3D",
+                "local_transform": IDENTITY,
+                "world_transform": IDENTITY,
+            },
+            {
+                "path": "/Scene/Mesh",
+                "parent": "/Scene",
+                "type": "MeshInstance3D",
+                "local_transform": IDENTITY,
+                "world_transform": IDENTITY,
+                "mesh_rest_local_bounds": bounds,
+                "mesh_rest_world_bounds": bounds,
+            },
+            {
+                "path": "/Scene/AnimationPlayer",
+                "parent": "/Scene",
+                "type": "AnimationPlayer",
+            },
+        ],
+        "surfaces": [
+            {
+                "node": "/Scene/Mesh",
+                "surface": 0,
+                "primitive": 3,
+                "vertices": 3,
+                "triangles": 1,
+                "degenerate_triangles": 0,
+                "uv0": False,
+                "uv0_outside_unit": False,
+                "uv1": False,
+                "material": material,
+            }
+        ],
+        "bones": [],
+        "clips": [
+            {
+                "player": "/Scene/AnimationPlayer",
+                "name": "Walk",
+                "duration": 1.0,
+                "tracks": 1,
+                "keys": 2,
+                "loop_mode": 0,
+                "track_types": {**tracks, "position": 1},
+            }
+        ],
+    }
+
+
+def motion_report(times=(0, 1), bones=0, listed=None, duration=1.0):
+    """A valid motion.gd report of a still node and a skeleton of ``bones`` bones."""
+    listed = min(bones, 256) if listed is None else listed
+    nodes = [{"path": "/n", "type": "Node3D"}]
+    if bones:
+        nodes.append({"path": "/s", "type": "Skeleton3D"})
+    node = {"local_transform": IDENTITY, "world_transform": IDENTITY}
+    bone = {"skeleton_transform": IDENTITY, "world_transform": IDENTITY}
+    return {
+        "status": "ok",
+        "player": "/p",
+        "animation": "walk",
+        "duration": duration,
+        "loop_mode": 0,
+        "godot_version": {},
+        "units": "metres",
+        "bone_space": "skeleton relative and Godot world",
+        "totals": {"nodes": len(nodes), "bones": bones, "blend_shapes": 0},
+        "truncated": {"nodes": False, "bones": bones > 256, "blend_shapes": False},
+        "nodes": nodes,
+        "bones": [
+            {"skeleton": "/s", "index": i, "name": f"b{i}", "parent": i - 1}
+            for i in range(listed)
+        ],
+        "samples": [
+            {
+                "normalized_time": t,
+                "seconds": t * duration,
+                "nodes": [node] * len(nodes),
+                "bones": [bone] * listed,
+                "meshes": [],
+            }
+            for t in times
+        ],
+        "qa": {
+            "frame_rate": 30,
+            "frames": 31,
+            "seconds_per_frame": duration / 30,
+            "loop_seam": {"position": 0, "rotation": 0},
+            "max_linear_speed": STILL,
+            "max_angular_speed": STILL,
+            "root_motion": [],
+            "max_extent_change": 0,
+            "extent_frames": 0,
+            "blend_shape_seam": 0,
+        },
+    }
 
 
 def glb(extra):
@@ -95,12 +290,13 @@ def raw_glb(document):
     )
 
 
-def textured_cubes(count=1, slide=None, size=1.0, flawed=False):
+def textured_cubes(count=1, slide=None, size=1.0, flawed=False, image=None):
     """A small embedded-texture fixture; multiple nodes share one cube mesh.
 
     ``slide`` names a one-second clip moving the first cube from x = 0 to x = 1.
     ``size`` is the cube edge length in metres. ``flawed`` collapses one
     triangle, doubles the UVs, and mirrors and stretches the last cube.
+    ``image`` is (mime type, bytes, texture extension) replacing the PNG.
     """
 
     def chunk(kind, payload):
@@ -138,6 +334,10 @@ def textured_cubes(count=1, slide=None, size=1.0, flawed=False):
     pos = struct.pack("<72f", *positions)
     uv = struct.pack("<48f", *uvs)
     ind = struct.pack("<36H", *indices)
+    mime, extension = "image/png", None
+    if image is not None:
+        mime, png, extension = image
+    png += b"\0" * (-len(png) % 4)
     binary = pos + uv + ind + png
     keys = len(binary) + -len(binary) % 4
     if slide is not None:
@@ -171,8 +371,10 @@ def textured_cubes(count=1, slide=None, size=1.0, flawed=False):
                 }
             }
         ],
-        "textures": [{"source": 0}],
-        "images": [{"bufferView": 3, "mimeType": "image/png"}],
+        "textures": [
+            {"extensions": {extension: {"source": 0}}} if extension else {"source": 0}
+        ],
+        "images": [{"bufferView": 3, "mimeType": mime}],
         "buffers": [{"byteLength": len(binary)}],
         "bufferViews": [
             {"buffer": 0, "byteOffset": 0, "byteLength": len(pos)},
@@ -224,6 +426,8 @@ def textured_cubes(count=1, slide=None, size=1.0, flawed=False):
         ]
     if flawed:
         data["nodes"][-1]["scale"] = [-1, 2, 1]
+    if extension:
+        data["extensionsUsed"] = data["extensionsRequired"] = [extension]
     raw = json.dumps(data).encode()
     raw += b" " * (-len(raw) % 4)
     binary += b"\0" * (-len(binary) % 4)
@@ -236,25 +440,78 @@ def textured_cubes(count=1, slide=None, size=1.0, flawed=False):
     )
 
 
-def skinned_cube(lift, duration=1.0, morph=False):
-    """A 1 m cube skinned to one bone; the clip "Lift" raises the bone by ``lift``."""
+def webp():
+    """A 2x2 lossless WebP with four distinct colours."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    picture = Image.new("RGB", (2, 2))
+    picture.putdata([(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)])
+    out = BytesIO()
+    picture.save(out, "WEBP", lossless=True)
+    return out.getvalue()
+
+
+def ktx2():
+    """A 2x2 uncompressed sRGB RGBA8 KTX2 image with four distinct colours."""
+    pixels = bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
+    samples = b"".join(
+        struct.pack("<HBB4BII", offset, 7, channel, 0, 0, 0, 0, 0, 255)
+        for offset, channel in ((0, 0), (8, 1), (16, 2), (24, 0x1F))
+    )
+    block = (
+        struct.pack(
+            "<IHH4B4B8B", 0, 2, 24 + len(samples), 1, 1, 2, 0, *[0] * 4, 4, *[0] * 7
+        )
+        + samples
+    )
+    dfd = struct.pack("<I", 4 + len(block)) + block
+    data_offset = 104 + len(dfd)
+    return (
+        b"\xabKTX 20\xbb\r\n\x1a\n"
+        + struct.pack("<9I", 43, 1, 2, 2, 0, 0, 1, 1, 0)
+        + struct.pack("<4I2Q", 104, len(dfd), 0, 0, 0, 0)
+        + struct.pack("<3Q", data_offset, len(pixels), len(pixels))
+        + dfd
+        + pixels
+    )
+
+
+def skinned_cube(lift, duration=1.0, morph=False, copies=1, bones=1):
+    """A 1 m cube skinned to one bone; the clip "Lift" raises the bone by ``lift``.
+
+    ``copies`` stacks that many cubes in one mesh; ``bones`` chains further unused bones.
+    """
     corners = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
     if morph:
         corners = [(x * 2, y, z) for x, y, z in corners]
     quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4)]
     quads.append((1, 5, 7, 3))
+    vertices = 8 * copies
+    corners = [(x, y + copy * 1e-3, z) for copy in range(copies) for x, y, z in corners]
+    triangles = [
+        8 * copy + i
+        for copy in range(copies)
+        for a, b, c, d in quads
+        for i in (a, b, c, a, c, d)
+    ]
     parts = [
-        struct.pack("<24f", *(c for corner in corners for c in corner)),
-        struct.pack("<36H", *(i for a, b, c, d in quads for i in (a, b, c, a, c, d))),
-        bytes(32),
-        struct.pack("<32f", *[1, 0, 0, 0] * 8),
-        struct.pack("<16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1),
+        struct.pack(f"<{3 * vertices}f", *(c for corner in corners for c in corner)),
+        struct.pack(f"<{len(triangles)}H", *triangles),
+        bytes(4 * vertices),
+        struct.pack(f"<{4 * vertices}f", *[1, 0, 0, 0] * vertices),
+        struct.pack(
+            f"<{16 * bones}f", *[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] * bones
+        ),
         struct.pack("<2f", 0, duration),
         struct.pack("<6f", 0, 0, 0, 0, lift, 0),
     ]
     if morph:
         parts += [
-            struct.pack("<24f", *(c for x, y, z in corners for c in (-x / 2, y, 0))),
+            struct.pack(
+                f"<{3 * vertices}f", *(c for x, y, z in corners for c in (-x / 2, y, 0))
+            ),
             struct.pack("<2f", 0, 1),
         ]
     views = []
@@ -262,23 +519,23 @@ def skinned_cube(lift, duration=1.0, morph=False):
         offset = sum(view["byteLength"] for view in views)
         views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(part)})
     kinds = [
-        (5126, 8, "VEC3"),
-        (5123, 36, "SCALAR"),
-        (5121, 8, "VEC4"),
-        (5126, 8, "VEC4"),
-        (5126, 1, "MAT4"),
+        (5126, vertices, "VEC3"),
+        (5123, len(triangles), "SCALAR"),
+        (5121, vertices, "VEC4"),
+        (5126, vertices, "VEC4"),
+        (5126, bones, "MAT4"),
         (5126, 2, "SCALAR"),
         (5126, 2, "VEC3"),
     ]
     if morph:
-        kinds += [(5126, 8, "VEC3"), (5126, 2, "SCALAR")]
+        kinds += [(5126, vertices, "VEC3"), (5126, 2, "SCALAR")]
     accessors = [
         {"bufferView": i, "componentType": component, "count": count, "type": kind}
         for i, (component, count, kind) in enumerate(kinds)
     ]
     accessors[0] |= {
         "min": [-1 if morph else -0.5, -0.5, -0.5],
-        "max": [1 if morph else 0.5, 0.5, 0.5],
+        "max": [1 if morph else 0.5, 0.5 + (copies - 1) * 1e-3, 0.5],
     }
     accessors[5] |= {"min": [0], "max": [duration]}
     binary = b"".join(parts)
@@ -286,7 +543,14 @@ def skinned_cube(lift, duration=1.0, morph=False):
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"name": "Body", "mesh": 0, "skin": 0}, {"name": "Bone"}],
+        "nodes": [
+            {"name": "Body", "mesh": 0, "skin": 0},
+            {"name": "Bone", **({"children": [2]} if bones > 1 else {})},
+            *(
+                {"name": f"Bone{i}", **({"children": [i + 2]} if i + 1 < bones else {})}
+                for i in range(1, bones)
+            ),
+        ],
         "meshes": [
             {
                 "primitives": [
@@ -301,7 +565,7 @@ def skinned_cube(lift, duration=1.0, morph=False):
                 ]
             }
         ],
-        "skins": [{"joints": [1], "inverseBindMatrices": 4}],
+        "skins": [{"joints": list(range(1, bones + 1)), "inverseBindMatrices": 4}],
         "animations": [
             {
                 "name": "Lift",

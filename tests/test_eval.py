@@ -24,6 +24,12 @@ class EvalTests(unittest.TestCase):
         error.update(code="INVALID_ARGUMENT", outcome="rejected")
         self.assertTrue(case_passed(case, True, {"error": error}))
 
+    def test_success_cases_can_require_an_output_state(self):
+        case = {"kind": "success", "tool": "godot_status", "state": "pending"}
+        self.assertTrue(case_passed(case, False, {"output": {"state": "pending"}}))
+        self.assertFalse(case_passed(case, False, {"output": {"state": "complete"}}))
+        self.assertFalse(case_passed(case, True, {"output": {"state": "pending"}}))
+
 
 class EvaluatorBindingTests(unittest.TestCase):
     def test_changed_evaluator_is_rejected(self):

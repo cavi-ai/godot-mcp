@@ -3,7 +3,22 @@ const SELECTION_FILE = "selection.json"
 const VIEW_YAW = {"front": 0.0, "three-quarter": PI / 4, "side": PI / 2}
 const PITCH = 0.3
 const FOV = 45.0
+const BONES_LISTED = 256
 const Pose = preload("res://pose.gd")
+const CLAY = """shader_type spatial;
+render_mode specular_disabled;
+void fragment() {
+ vec3 face = cross(dFdx(VERTEX), dFdy(VERTEX));
+ float magnitude = length(face);
+ if (magnitude > 0.0) {
+  face /= magnitude;
+  NORMAL = dot(face, VIEW) < 0.0 ? -face : face;
+ } else {
+  NORMAL = VIEW;
+ }
+ ALBEDO = vec3(0.55);
+ ROUGHNESS = 1.0;
+}"""
 var view := "three-quarter"
 var camera: Camera3D
 var center: Vector3
@@ -14,6 +29,9 @@ var initial_distance: float
 var dragging := false
 var pose_player: AnimationPlayer
 var pose_player_path := ""
+var pose_nodes := []
+var pose_bones := []
+var frames := []
 var pose_animation := ""
 var initial_pose_time := 0.0
 var pose_duration := 0.0
@@ -21,7 +39,7 @@ var play_button: Button
 var pose_slider: HSlider
 var pose_time_label: Label
 var playback_elapsed := 0.0
-var view_callback
+var frame_callback
 var camera_fit = null
 
 # The exported runtime is shared by every review: each bundle serves its own subject
@@ -40,150 +58,61 @@ func fetch(name: String) -> PackedByteArray:
   return PackedByteArray()
  return result[3]
 
+# Godot's own reason reaches the capture client, which otherwise only sees a missing signal.
+func fail(message: String) -> void:
+ push_error(message)
+ if OS.has_feature("web"):
+  JavaScriptBridge.eval("window.godotReviewError = " + JSON.stringify(message))
+ else:
+  print("godot-review-error ", JSON.stringify(message))
+
 func _ready():
  var choice = JSON.parse_string((await fetch(SELECTION_FILE)).get_string_from_utf8())
- if not choice is Dictionary or not VIEW_YAW.has(choice.get("view")):
-  push_error("Invalid review selection")
+ if not choice is Dictionary or not choice.get("frames") is Array or choice.frames.is_empty():
+  fail("Invalid review selection")
   return
- view = choice.view
+ frames = choice.frames
+ for frame in frames:
+  if not VIEW_YAW.has(frame.get("view")):
+   fail("Invalid review view")
+   return
+ view = frames[0].view
  yaw = VIEW_YAW[view]
- var all_views = choice.get("all_views") == true
- var geometry_preview = choice.get("geometry_preview") == true
- var lighting = choice.get("lighting", "studio")
+ var lighting = choice.get("lighting")
  if lighting != "studio" and lighting != "clay" and lighting != "sun":
-  push_error("Invalid review lighting")
+  fail("Invalid review lighting")
   return
- var require_pose = choice.get("pose") != null
- var require_framing = choice.get("framing") != null
  var source = await fetch("subject.glb")
  var document = GLTFDocument.new()
  var state = GLTFState.new()
  if source.is_empty() or document.append_from_buffer(source, "", state) != OK:
-  push_error("Subject GLB could not be loaded")
+  fail("Subject GLB could not be loaded")
   return
  var model = document.generate_scene(state)
  if model == null:
-  push_error("Subject scene could not be generated")
+  fail("Subject scene could not be generated")
   return
  model.name = "subject"
  add_child(model)
- var pose_metadata = null
- if require_pose:
-  var selected = choice.pose
-  if not selected is Dictionary:
-   push_error("Invalid pose configuration")
+ if choice.get("pose") != null:
+  var problem = select_pose(model, choice.pose)
+  if problem != "":
+   fail(problem)
    return
-  var selected_player = find_player(model, "", selected.player)
-  if selected_player == null or not selected_player.has_animation(selected.animation):
-   push_error("Animation player or clip not found")
-   return
-  var clip = selected_player.get_animation(selected.animation)
-  if selected.time_seconds < 0 or selected.time_seconds > clip.length:
-   push_error("Pose time outside clip")
-   return
-  selected_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
-  var pose_nodes = []
-  var pose_bones = []
-  collect_baselines(model, pose_nodes, pose_bones)
-  Pose.apply_pose(selected_player, selected.animation, float(selected.time_seconds), pose_nodes, pose_bones)
-  selected_player.pause()
-  pose_player = selected_player
-  pose_player_path = str(selected.player)
-  pose_animation = str(selected.animation)
-  initial_pose_time = float(selected.time_seconds)
-  pose_duration = clip.length
-  var bones = []
-  if not collect_pose(model, "", bones):
-   push_error("Pose skeleton exceeds limit")
-   return
-  pose_metadata = {"player": selected.player, "animation": str(selected_player.assigned_animation),
-   "time_seconds": selected_player.current_animation_position, "duration": clip.length,
-   "bone_count": bones.size(), "bones": bones}
  var meshes: Array[MeshInstance3D] = []
  collect_meshes(model, meshes)
  if meshes.is_empty():
-  push_error("No mesh instances")
+  fail("No mesh instances")
   return
- var geometry_preview_surfaces = 0
- if geometry_preview and not require_pose:
-  var shader = Shader.new()
-  shader.code = """shader_type spatial;
-render_mode specular_disabled;
-void fragment() {
- vec3 face = cross(dFdx(VERTEX), dFdy(VERTEX));
- float magnitude = length(face);
- if (magnitude > 0.0) {
-  face /= magnitude;
-  NORMAL = dot(face, VIEW) < 0.0 ? -face : face;
- } else {
-  NORMAL = VIEW;
- }
- ALBEDO = vec3(0.55);
- ROUGHNESS = 1.0;
-}"""
-  var preview = ShaderMaterial.new()
-  preview.shader = shader
-  for mesh in meshes:
-   if mesh.skin != null or not mesh.mesh is ArrayMesh:
-    continue
-   var array_mesh := mesh.mesh as ArrayMesh
-   for surface in range(array_mesh.get_surface_count()):
-    if array_mesh.surface_get_primitive_type(surface) == Mesh.PRIMITIVE_TRIANGLES:
-     mesh.set_surface_override_material(surface, preview)
-     geometry_preview_surfaces += 1
- if not require_pose and not geometry_preview:
-  for mesh in meshes:
-   if mesh.skin != null or not mesh.mesh is ArrayMesh:
-    continue
-   var array_mesh := mesh.mesh as ArrayMesh
-   for surface in range(array_mesh.get_surface_count()):
-    var material := mesh.get_active_material(surface) as BaseMaterial3D
-    var has_color := (array_mesh.surface_get_format(surface) & Mesh.ARRAY_FORMAT_COLOR) != 0
-    # Imported drafts may have vertex colors without the material flag.
-    if has_color and material != null and not material.vertex_color_use_as_albedo and material.albedo_texture == null:
-     var adjusted := material.duplicate() as BaseMaterial3D
-     adjusted.vertex_color_use_as_albedo = true
-     mesh.set_surface_override_material(surface, adjusted)
- if lighting == "clay":
-  var clay_shader = Shader.new()
-  clay_shader.code = """shader_type spatial;
-render_mode specular_disabled;
-void fragment() {
- vec3 face = cross(dFdx(VERTEX), dFdy(VERTEX));
- float magnitude = length(face);
- if (magnitude > 0.0) {
-  face /= magnitude;
-  NORMAL = dot(face, VIEW) < 0.0 ? -face : face;
- } else {
-  NORMAL = VIEW;
- }
- ALBEDO = vec3(0.55);
- ROUGHNESS = 1.0;
-}"""
-  var clay = ShaderMaterial.new()
-  clay.shader = clay_shader
-  for mesh in meshes:
-   for surface in range(mesh.mesh.get_surface_count()):
-    mesh.set_surface_override_material(surface, clay)
- var bounds: AABB
- var first = true
- for mesh in meshes:
-  var local = mesh.get_aabb()
-  if require_pose and mesh.skin != null:
-   local = Pose.posed_aabb(mesh)
-  var b = mesh.global_transform * local
-  bounds = b if first else bounds.merge(b)
-  first = false
+ var clay_surfaces = shade(meshes, lighting == "clay")
+ var bounds = subject_bounds(meshes)
  center = bounds.get_center()
  if bounds.size.length() == 0.0:
-  push_error("Subject has no extent")
+  fail("Subject has no extent")
   return
  distance = fit_distance(bounds.size.length() / 2)
- if require_framing:
+ if choice.get("framing") != null:
   var frame = choice.framing
-  if not frame is Dictionary or not frame.has("center") or not frame.has("distance"):
-   push_error("Invalid camera framing")
-   return
   center = Vector3(frame.center[0], frame.center[1], frame.center[2])
   distance = float(frame.distance)
   camera_fit = null
@@ -269,16 +198,14 @@ void fragment() {
   "bounds_origin": [bounds.position.x, bounds.position.y, bounds.position.z],
   "bounds_size": [bounds.size.x, bounds.size.y, bounds.size.z], "units": "metres",
   "godot_version": Engine.get_version_info(), "lighting": lighting}
- if require_pose:
-  metadata["pose"] = pose_metadata
- else:
-  metadata["camera_frame"] = {"center": vector(center), "distance": camera.global_position.distance_to(center)}
-  metadata["geometry_preview_surfaces"] = geometry_preview_surfaces
+ metadata["camera_frame"] = {"center": vector(center), "distance": camera.global_position.distance_to(center)}
+ metadata["clay_surfaces"] = clay_surfaces
+ if pose_player != null:
+  metadata["clip"] = {"player": pose_player_path, "animation": pose_animation, "duration": pose_duration}
  if camera_fit != null:
   metadata["camera_fit"] = camera_fit
  metadata["renderer"] = {"method": RenderingServer.get_current_rendering_method(),
   "driver": RenderingServer.get_current_rendering_driver_name(), "adapter": RenderingServer.get_video_adapter_name()}
- metadata["camera_position"] = vector(camera.global_position)
  metadata["camera_clip"] = [camera.near, camera.far]
  metadata["scale_bar"] = {"length": bar_length, "start": vector(bar_start), "end": vector(bar_end)}
  var label = Label.new()
@@ -286,19 +213,121 @@ void fragment() {
  var hud = CanvasLayer.new()
  add_child(hud)
  hud.add_child(label)
- if require_pose:
+ if pose_player != null:
   create_playback_controls(hud)
   update_playback_controls()
   publish_playback()
  await get_tree().process_frame
  await get_tree().process_frame
  if OS.has_feature("web"):
-  if all_views:
-   view_callback = JavaScriptBridge.create_callback(select_capture_view)
-   JavaScriptBridge.get_interface("window").godotReviewSetView = view_callback
+  frame_callback = JavaScriptBridge.create_callback(select_capture_frame)
+  JavaScriptBridge.get_interface("window").godotReviewShow = frame_callback
   JavaScriptBridge.eval("window.godotReviewReady = " + JSON.stringify(metadata, "", true, true))
  else:
   print("godot-review-ready ", JSON.stringify(metadata, "", true, true))
+  for index in frames.size():
+   print("godot-review-frame ", JSON.stringify(show_frame(index), "", true, true))
+
+# Chooses the clip and moves the subject to the first requested time; returns what is wrong.
+func select_pose(model: Node, selected: Dictionary) -> String:
+ var chosen = Pose.choose_clip(model, selected.get("player"), selected.animation)
+ if chosen.has("error"):
+  return chosen.error
+ pose_player = chosen.player
+ pose_player_path = chosen.path
+ pose_animation = selected.animation
+ pose_duration = pose_player.get_animation(pose_animation).length
+ for seconds in selected.times:
+  if seconds > pose_duration:
+   return "Pose time %s is after the end of the clip at %s seconds" % [seconds, pose_duration]
+ pose_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+ collect_baselines(model, pose_nodes, pose_bones)
+ initial_pose_time = float(selected.times[0])
+ pose_at(initial_pose_time)
+ return ""
+
+func pose_at(seconds: float) -> void:
+ Pose.apply_pose(pose_player, pose_animation, seconds, pose_nodes, pose_bones)
+ pose_player.pause()
+
+# The bounds of the subject over every requested pose, so each picture shares one camera.
+func subject_bounds(meshes: Array[MeshInstance3D]) -> AABB:
+ var surfaces = {}
+ for mesh in meshes:
+  if mesh.skin != null:
+   surfaces[mesh] = Pose.skinned_surfaces(mesh)
+ var times = [null]
+ if pose_player != null:
+  times = []
+  for frame in frames:
+   if not times.has(frame.time_seconds):
+    times.append(frame.time_seconds)
+ var bounds: AABB
+ var first = true
+ for seconds in times:
+  if seconds != null:
+   pose_at(float(seconds))
+  for mesh in meshes:
+   var local = Pose.skinned_aabb(mesh, surfaces[mesh]) if surfaces.has(mesh) else mesh.get_aabb()
+   var box = mesh.global_transform * local
+   bounds = box if first else bounds.merge(box)
+   first = false
+ if times.size() > 1:
+  pose_at(initial_pose_time)
+ return bounds
+
+# Draws every surface, or only those with nothing to light them, in neutral clay.
+func shade(meshes: Array[MeshInstance3D], everything: bool) -> int:
+ var clay = ShaderMaterial.new()
+ clay.shader = Shader.new()
+ clay.shader.code = CLAY
+ var count = 0
+ for mesh in meshes:
+  for surface in range(mesh.mesh.get_surface_count()):
+   if everything or unlit(mesh, surface):
+    mesh.set_surface_override_material(surface, clay)
+    count += 1
+    continue
+   if not mesh.mesh is ArrayMesh:
+    continue
+   var material := mesh.get_active_material(surface) as BaseMaterial3D
+   var has_color: bool = (mesh.mesh.surface_get_format(surface) & Mesh.ARRAY_FORMAT_COLOR) != 0
+   # Imported drafts may have vertex colors without the material flag.
+   if has_color and material != null and not material.vertex_color_use_as_albedo and material.albedo_texture == null:
+    var adjusted := material.duplicate() as BaseMaterial3D
+    adjusted.vertex_color_use_as_albedo = true
+    mesh.set_surface_override_material(surface, adjusted)
+ return count
+
+# A triangle surface without normals, vertex colors or a material of its own.
+func unlit(mesh: MeshInstance3D, surface: int) -> bool:
+ if not mesh.mesh is ArrayMesh or mesh.mesh.surface_get_primitive_type(surface) != Mesh.PRIMITIVE_TRIANGLES:
+  return false
+ if mesh.mesh.surface_get_format(surface) & (Mesh.ARRAY_FORMAT_NORMAL | Mesh.ARRAY_FORMAT_COLOR):
+  return false
+ var material = mesh.get_active_material(surface)
+ if material == null:
+  return true
+ return material is BaseMaterial3D and material.resource_name == "" and material.albedo_texture == null and material.albedo_color == Color.WHITE
+
+# Moves the camera and the pose to one requested picture and describes it.
+func show_frame(index: int) -> Dictionary:
+ var frame = frames[index]
+ yaw = VIEW_YAW[frame.view]
+ pitch = PITCH
+ distance = initial_distance
+ update_camera()
+ var state = {"name": frame.name, "view": frame.view, "camera_position": vector(camera.global_position)}
+ if pose_player != null:
+  pose_at(float(frame.time_seconds))
+  update_playback_controls()
+  publish_playback()
+  var bones = []
+  var total = collect_pose(get_node("subject"), "", bones)
+  state["pose"] = {"player": pose_player_path, "animation": str(pose_player.assigned_animation),
+   "time_seconds": pose_player.current_animation_position, "duration": pose_duration,
+   "bone_count": total, "bones": bones}
+ return state
 
 func fit_distance(radius: float) -> float:
  # The bounding sphere touches the narrower of the vertical and horizontal fields of view.
@@ -317,16 +346,12 @@ func length_text(length: float) -> String:
   return "%d mm" % roundi(length * 1000)
  return "%s m" % length
 
-func select_capture_view(args: Array):
- if args.size() != 1 or not args[0] is String or not VIEW_YAW.has(args[0]):
-  return
- yaw = VIEW_YAW[args[0]]
- pitch = PITCH
- distance = initial_distance
- update_camera()
+func select_capture_frame(args: Array):
+ var index = int(args[0])
+ var state = show_frame(index)
  await RenderingServer.frame_post_draw
- var state = {"view": args[0], "camera_position": vector(camera.global_position)}
- JavaScriptBridge.eval("window.godotReviewView = " + JSON.stringify(state, "", true, true))
+ await RenderingServer.frame_post_draw
+ JavaScriptBridge.eval("window.godotReviewFrame = " + JSON.stringify(state, "", true, true))
 
 func create_playback_controls(hud: CanvasLayer):
  var controls = HBoxContainer.new()
@@ -392,16 +417,6 @@ func _process(delta: float):
   if playback_elapsed >= 0.2 or not pose_player.is_playing():
    publish_playback()
 
-func find_player(node: Node, parent_path: String, wanted: String) -> AnimationPlayer:
- var path = parent_path + "/" + str(node.name)
- if node is AnimationPlayer and path == wanted:
-  return node
- for child in node.get_children():
-  var found = find_player(child, path, wanted)
-  if found != null:
-   return found
- return null
-
 func vector(v: Vector3) -> Array:
  return [v.x, v.y, v.z]
 
@@ -414,20 +429,20 @@ func collect_baselines(node: Node, nodes: Array, bones: Array) -> void:
  for child in node.get_children():
   collect_baselines(child, nodes, bones)
 
-func collect_pose(node: Node, parent_path: String, bones: Array) -> bool:
+# Lists the first bones in world space and returns how many the subject has.
+func collect_pose(node: Node, parent_path: String, bones: Array) -> int:
  var path = parent_path + "/" + str(node.name)
+ var total = 0
  if node is Skeleton3D:
-  if bones.size() + node.get_bone_count() > 256:
-   return false
   node.force_update_all_bone_transforms()
-  for i in node.get_bone_count():
+  total = node.get_bone_count()
+  for i in mini(total, BONES_LISTED - bones.size()):
    var t = node.global_transform * node.get_bone_global_pose(i)
    bones.append({"skeleton": path, "index": i, "name": node.get_bone_name(i),
     "origin": vector(t.origin), "basis": [vector(t.basis.x), vector(t.basis.y), vector(t.basis.z)]})
  for child in node.get_children():
-  if not collect_pose(child, path, bones):
-   return false
- return true
+  total += collect_pose(child, path, bones)
+ return total
 
 func collect_meshes(node: Node, meshes: Array[MeshInstance3D]):
  if node is MeshInstance3D and node.mesh:

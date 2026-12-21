@@ -1,16 +1,22 @@
-"""Source-bound Godot runtime inspection of self-contained GLB files."""
+"""Source-bound inspection of self-contained GLB files by Godot's importer."""
 
+import json
 import math
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import engine, review
+from . import engine, glb, motion, outputs, process
 from .shapes import count, number, transform, vector
 
 Limit = Annotated[int, Field(strict=True, ge=0)]
 
+KIND = "godot-inspection"
+REPORT = "report.json"
 REPORT_LIMIT = 1024 * 1024
+# The most characters a summarized result holds; the reports on disk stay complete.
+SUMMARY_LIMIT = 16_000
 LIMITS = {"nodes": 256, "surfaces": 256, "bones": 256, "clips": 128}
 TRIANGLES = 3
 QA_COUNTS = (
@@ -43,17 +49,6 @@ TRACK_TYPES = (
     "animation",
 )
 MATERIAL_TYPES = frozenset({"StandardMaterial3D", "ORMMaterial3D"})
-REPRESENTED_MATERIAL_EXTENSIONS = frozenset(
-    {
-        "KHR_materials_unlit",
-        "KHR_materials_emissive_strength",
-        "KHR_materials_pbrSpecularGlossiness",
-    }
-)
-
-
-def validate_glb(path):
-    return review.read_glb(path, static_review=False)
 
 
 def bounds(value):
@@ -116,31 +111,6 @@ def clip_tracks(types, tracks):
         and all(count(types[key]) for key in TRACK_TYPES)
         and sum(types.values()) == tracks
     )
-
-
-def _dropped_material_name(name):
-    return (
-        isinstance(name, str)
-        and name.startswith("KHR_materials_")
-        and name not in REPRESENTED_MATERIAL_EXTENSIONS
-    )
-
-
-def dropped_material_extensions(document):
-    """Sorted ``KHR_materials_*`` names Godot 4.7 does not map onto the material."""
-    found = set()
-    used = document.get("extensionsUsed")
-    if isinstance(used, list):
-        found.update(name for name in used if _dropped_material_name(name))
-    materials = document.get("materials")
-    if isinstance(materials, list):
-        for item in materials:
-            extensions = item.get("extensions") if isinstance(item, dict) else None
-            if isinstance(extensions, dict):
-                found.update(
-                    name for name in extensions if _dropped_material_name(name)
-                )
-    return sorted(found)
 
 
 def validate_report(report):
@@ -274,38 +244,81 @@ def validate_report(report):
     return report
 
 
-class Budget(BaseModel):
-    """Upper limits on inspection metrics; a limit left out is not checked.
+# Khronos 3D Commerce Publishing Guidelines 1.0 targets: the most triangles, draw calls
+# and texture side for a mobile or desktop item, one item among several, and a banner ad.
+PROFILES = {
+    name: {"triangles": triangles, "draw_calls": draws, "max_texture_size": side}
+    for name, triangles, draws, side in (
+        ("mobile", 150_000, 500, 2048),
+        ("desktop", 250_000, 800, 2048),
+        ("scene-item", 40_000, 50, 1024),
+        ("banner", 30_000, 100, 512),
+    )
+}
 
-    ``draw_calls`` limits surfaces and ``bones`` limits skeleton bones;
-    ``base_offset`` limits the distance in metres from the scene origin to the
-    bottom centre of the rest-pose bounds. The others limit the report's `qa`
-    metric of the same name, including ``zero_weight_vertices`` and
-    ``unnormalized_weight_vertices``.
-    """
+
+class Budget(BaseModel):
+    """Upper limits on inspection metrics; a limit left out is not checked."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    triangles: Limit | None = None
-    vertices: Limit | None = None
-    draw_calls: Limit | None = None
-    materials: Limit | None = None
-    textures: Limit | None = None
-    texture_rgba8_bytes: Limit | None = None
-    max_texture_size: Limit | None = None
-    npot_textures: Limit | None = None
-    degenerate_triangles: Limit | None = None
-    uv0_outside_unit_surfaces: Limit | None = None
-    bones: Limit | None = None
-    max_bone_influences: Limit | None = None
-    zero_weight_vertices: Limit | None = None
-    unnormalized_weight_vertices: Limit | None = None
-    max_blend_shapes: Limit | None = None
-    mirrored_meshes: Limit | None = None
-    non_uniform_scale_meshes: Limit | None = None
-    animation_keys: Limit | None = None
+    profile: Literal["mobile", "desktop", "scene-item", "banner"] | None = Field(
+        None,
+        description="Khronos limits for triangles, draw calls and texture side; limits given here replace them.",
+    )
+    triangles: Limit | None = Field(
+        None, description="Triangles over all drawn meshes."
+    )
+    vertices: Limit | None = Field(None, description="Vertices over all drawn meshes.")
+    draw_calls: Limit | None = Field(None, description="Mesh surfaces drawn.")
+    materials: Limit | None = Field(None, description="Unique materials.")
+    textures: Limit | None = Field(None, description="Unique textures.")
+    texture_rgba8_bytes: Limit | None = Field(
+        None, description="Texture memory as uncompressed RGBA8 with mipmaps."
+    )
+    max_texture_size: Limit | None = Field(
+        None, description="Longest texture side in pixels."
+    )
+    npot_textures: Limit | None = Field(
+        None, description="Textures with a side that is not a power of two."
+    )
+    degenerate_triangles: Limit | None = Field(
+        None, description="Triangles without area."
+    )
+    uv0_outside_unit_surfaces: Limit | None = Field(
+        None, description="Surfaces with UV0 outside 0 to 1."
+    )
+    bones: Limit | None = Field(None, description="Skeleton bones.")
+    max_bone_influences: Limit | None = Field(
+        None, description="Bone weights per vertex, 4 or 8."
+    )
+    zero_weight_vertices: Limit | None = Field(
+        None, description="Skinned vertices without any weight."
+    )
+    unnormalized_weight_vertices: Limit | None = Field(
+        None, description="Skinned vertices whose weights do not sum to 1."
+    )
+    max_blend_shapes: Limit | None = Field(
+        None, description="Blend shapes on one mesh."
+    )
+    mirrored_meshes: Limit | None = Field(
+        None, description="Meshes with a negative scale."
+    )
+    non_uniform_scale_meshes: Limit | None = Field(
+        None, description="Meshes scaled differently per axis."
+    )
+    animation_keys: Limit | None = Field(
+        None, description="Keys over all clips after import."
+    )
     base_offset: (
         Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | None
-    ) = None
+    ) = Field(
+        None,
+        description="Metres from the origin to the bottom centre of the bounds.",
+    )
+
+    def limits(self):
+        chosen = self.model_dump(exclude_none=True, exclude={"profile"})
+        return {**PROFILES.get(self.profile, {}), **chosen}
 
 
 def base_offset(report):
@@ -321,12 +334,7 @@ def evaluate(limits, report):
 
     A scene without meshes has no base offset, so that limit is not met.
     """
-    values = {
-        **report["qa"],
-        "draw_calls": report["totals"]["surfaces"],
-        "bones": report["totals"]["bones"],
-        "base_offset": base_offset(report),
-    }
+    values = {**metrics(report), "base_offset": base_offset(report)}
     checks = [
         {
             "rule": rule,
@@ -343,30 +351,238 @@ def evaluate(limits, report):
     }
 
 
-def inspect_asset(root, source, directory, limits=None):
-    """Inspect ``source``; ``limits`` from a `Budget` are checked and recorded."""
-    src = review.source_glb(root, source)
-    dest = review.new_output(root, directory)
-    document = validate_glb(src)
-    if limits is not None:
-        limits = Budget.model_validate(limits).model_dump(exclude_none=True)
+def metrics(report):
+    return {
+        **{key: report["qa"][key] for key in QA_COUNTS},
+        "draw_calls": report["totals"]["surfaces"],
+        "bones": report["totals"]["bones"],
+    }
+
+
+def meshes(report):
+    """The listed surfaces grouped by their node."""
+    found = {}
+    for surface in report["surfaces"]:
+        mesh = found.setdefault(
+            surface["node"],
+            {"node": surface["node"], "surfaces": 0, "triangles": 0, "materials": []},
+        )
+        mesh["surfaces"] += 1
+        mesh["triangles"] += surface["triangles"] or 0
+        name = surface["material"]["name"] if surface["material"] else ""
+        if name and name not in mesh["materials"]:
+            mesh["materials"].append(name)
+    return list(found.values())
+
+
+def materials(report):
+    """The materials of the listed surfaces by name."""
+    found = {}
+    for surface in report["surfaces"]:
+        if surface["material"] is not None:
+            found.setdefault(
+                surface["material"]["name"] or "(unnamed)", surface["material"]
+            )
+    return found
+
+
+def differences(before, after):
+    """The names only in one of two mappings, and the fields that differ in the rest."""
+    changed = [
+        {
+            "name": name,
+            "fields": {
+                key: [before[name].get(key), after[name].get(key)]
+                for key in sorted({*before[name], *after[name]})
+                if before[name].get(key) != after[name].get(key)
+            },
+        }
+        for name in sorted(before.keys() & after.keys())
+        if before[name] != after[name]
+    ]
+    return {
+        "added": sorted(after.keys() - before.keys()),
+        "removed": sorted(before.keys() - after.keys()),
+        "changed": changed,
+    }
+
+
+def compare(before, after):
+    """What changed between two scene reports."""
+    old, new = metrics(before), metrics(after)
+
+    def size(report):
+        return (
+            None if report["qa"]["bounds"] is None else report["qa"]["bounds"]["size"]
+        )
+
+    def clips(report):
+        return {
+            clip["name"]: {
+                key: clip[key] for key in ("duration", "tracks", "keys", "loop_mode")
+            }
+            for clip in report["clips"]
+        }
+
+    def by_node(report):
+        return {mesh["node"]: mesh for mesh in meshes(report)}
+
+    changes = {
+        "metrics": {key: [old[key], new[key]] for key in old if old[key] != new[key]},
+        "bounds_size": None
+        if size(before) == size(after)
+        else [size(before), size(after)],
+        "meshes": differences(by_node(before), by_node(after)),
+        "materials": differences(materials(before), materials(after)),
+        "clips": differences(clips(before), clips(after)),
+        "partial": any(before["truncated"].values())
+        or any(after["truncated"].values()),
+    }
+    changes["identical"] = (
+        not changes["metrics"]
+        and changes["bounds_size"] is None
+        and not any(
+            names
+            for key in ("meshes", "materials", "clips")
+            for names in changes[key].values()
+        )
+    )
+    return changes
+
+
+def inspect(root, source, directory, budget=None, motion_request=None, baseline=None):
+    """Inspect ``source`` and optionally sample a clip; returns the receipt and reports."""
+    src = outputs.source_glb(root, source)
+    dest = outputs.new(root, directory)
+    document = glb.read(src)
+    if budget is not None:
+        budget = Budget.model_validate(budget)
+    earlier = None
+    if baseline is not None:
+        earlier = engine.verify(root, baseline, kind=KIND, source_unchanged=False)
 
     def validate(report):
         checked = validate_report(report)
-        checked["dropped_material_extensions"] = dropped_material_extensions(document)
+        checked["dropped_material_extensions"] = glb.dropped_material_extensions(
+            document
+        )
         return checked
 
+    steps = [engine.Step(("inspect.gd",), REPORT, REPORT_LIMIT, validate)]
+    request = {}
+    if motion_request is not None:
+        chosen = motion.Motion.model_validate(motion_request).model_dump()
+        glb.select_clip(document, chosen["animation"])
+        request["motion"] = chosen
+        steps.append(motion.step(chosen))
+
+    def assess(reports):
+        found = {}
+        if budget is not None:
+            found["budget"] = {
+                **({"profile": budget.profile} if budget.profile else {}),
+                **evaluate(budget.limits(), reports[REPORT]),
+            }
+        if earlier is not None:
+            receipt, before = earlier
+            found["changes"] = {
+                "baseline": baseline,
+                "baseline_source_sha256": receipt["inputs"]["source_sha256"],
+                **compare(before[REPORT], reports[REPORT]),
+            }
+        return found
+
     return engine.run(
-        src,
-        dest,
-        source,
-        kind="godot-asset-inspection",
-        name="inspection",
-        script="inspect.gd",
-        settings=None,
-        report_limit=REPORT_LIMIT,
-        validate=validate,
-        assess=None
-        if limits is None
-        else lambda report: {"budget": evaluate(limits, report)},
+        src, dest, source, kind=KIND, request=request, steps=steps, assess=assess
     )
+
+
+def summarize(report):
+    """The parts of a scene report a caller usually acts on."""
+    version = report["godot_version"]
+    return {
+        "godot_version": version.get("string"),
+        "totals": report["totals"],
+        "truncated": report["truncated"],
+        "qa": report["qa"],
+        "meshes": meshes(report),
+        "materials": sorted(materials(report)),
+        "clips": [
+            {key: clip[key] for key in ("name", "player", "duration")}
+            for clip in report["clips"]
+        ],
+        "dropped_material_extensions": report["dropped_material_extensions"],
+    }
+
+
+def shorten(result):
+    """Drop the end of the longest list until the result fits, counting what was dropped."""
+    changes = result.get("changes") or {}
+    scene, sampled = result["scene"], result.get("motion")
+    lists = {
+        f"scene.{key}": (scene, key)
+        for key in ("meshes", "materials", "clips", "dropped_material_extensions")
+    }
+    if sampled:
+        lists["motion.root_motion"] = (sampled["qa"], "root_motion")
+    for group in ("meshes", "materials", "clips"):
+        for key in changes.get(group, {}):
+            lists[f"changes.{group}.{key}"] = (changes[group], key)
+    omitted = {}
+
+    def size(value):
+        return len(json.dumps(value))
+
+    while size(result) > SUMMARY_LIMIT:
+        name = max(lists, key=lambda name: size(lists[name][0][lists[name][1]]))
+        holder, key = lists[name]
+        dropped = len(holder[key]) - len(holder[key]) // 2
+        if not dropped:
+            break
+        holder[key] = holder[key][:-dropped]
+        omitted[name] = omitted.get(name, 0) + dropped
+    if omitted:
+        result["omitted"] = omitted
+    return result
+
+
+def result(receipt, reports, directory, detail="summary"):
+    """What a caller receives; the receipt and complete reports stay in ``directory``."""
+    base = Path(directory)
+    value = {
+        "kind": KIND,
+        "source": receipt["source"],
+        "source_sha256": receipt["inputs"]["source_sha256"],
+        "directory": directory,
+        "detail": detail,
+        "scene": reports[REPORT],
+        "reports": {
+            (base / name).as_posix(): sha for name, sha in receipt["reports"].items()
+        },
+        "receipt": (base / "receipt.json").as_posix(),
+    }
+    if motion.REPORT in reports:
+        value["motion"] = reports[motion.REPORT]
+    for key in ("budget", "changes"):
+        if key in receipt:
+            value[key] = receipt[key]
+    if detail == "full":
+        return value
+    value["scene"] = summarize(value["scene"])
+    if "motion" in value:
+        value["motion"] = motion.summarize(value["motion"])
+    return shorten(json.loads(json.dumps(value)))
+
+
+def status(root, directory):
+    """Whether an inspection finished, and its summary or Godot's error."""
+    dest = outputs.inside(root, directory)
+    if (dest / engine.PENDING).exists():
+        return {"state": "pending"}
+    if not (dest / "receipt.json").is_file():
+        return {
+            "state": "failed",
+            "error": process.failure(dest, ("inspect", "motion")),
+        }
+    receipt, reports = engine.verify(root, directory, kind=KIND)
+    return {"state": "complete", "result": result(receipt, reports, directory)}

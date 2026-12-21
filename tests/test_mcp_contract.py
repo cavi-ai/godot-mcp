@@ -6,270 +6,209 @@ import unittest
 from pathlib import Path
 
 from cavi_mcp_core import owned_exec
+from cavi_mcp_core.contracts import OperationUnknown
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from test_support import missing_tools, textured_cubes
 
+from godot_mcp import config
+from godot_mcp.server import mcp
+
+TOOLS = {"godot_status", "godot_inspect", "godot_review"}
+
 
 class UnknownOutcomeTests(unittest.TestCase):
-    def test_unknown_outcomes_point_at_the_owned_output(self):
-        from cavi_mcp_core.contracts import OperationUnknown
-
-        from godot_mcp.server import mcp
-
-        for name, action in (
-            ("godot_review_capture", "godot_review_inspect"),
-            ("godot_asset_inspect", "inspect_application_and_outputs"),
-            ("godot_motion_inspect", "inspect_application_and_outputs"),
-            ("godot_review_prepare", "inspect_application_and_outputs"),
-        ):
+    def test_unknown_outcomes_point_at_godot_status(self):
+        for name in TOOLS:
             error = mcp.failure(name, OperationUnknown("uncertain")).structured_content
             self.assertEqual(error["error"]["outcome"], "unknown", name)
-            self.assertEqual(error["error"]["next_action"], action, name)
+            self.assertEqual(error["error"]["next_action"], "godot_status", name)
 
 
-class McpContractTests(unittest.IsolatedAsyncioTestCase):
-    async def call(self, workspace, cwd, name, args):
-        env = dict(os.environ, CAVI_GAME_ART_WORKSPACE=workspace)
+class Session:
+    """One stdio session with the server, run as an MCP client would."""
+
+    def __init__(self, workspace, cwd=None, **env):
+        env = dict(os.environ, CAVI_GAME_ART_WORKSPACE=str(workspace), **env)
         command = owned_exec.command(
             [sys.executable, "-m", "godot_mcp.server"], env=env
         )
-        params = StdioServerParameters(
+        self.params = StdioServerParameters(
             command=command[0], args=command[1:], env=env, cwd=cwd
         )
-        async with (
-            stdio_client(params) as (reader, writer),
-            ClientSession(reader, writer) as session,
-        ):
-            await session.initialize()
-            return await session.call_tool(name, args)
 
+    async def __aenter__(self):
+        self.client = stdio_client(self.params)
+        reader, writer = await self.client.__aenter__()
+        self.session = ClientSession(reader, writer)
+        await self.session.__aenter__()
+        await self.session.initialize()
+        return self.session
+
+    async def __aexit__(self, *exc):
+        await self.session.__aexit__(*exc)
+        await self.client.__aexit__(*exc)
+
+
+def properties(schema, found=None):
+    """Every described property in a JSON schema, by name."""
+    found = {} if found is None else found
+    if isinstance(schema, dict):
+        for name, value in schema.get("properties", {}).items():
+            found.setdefault(name, []).append(value)
+        for value in schema.values():
+            properties(value, found)
+    elif isinstance(schema, list):
+        for value in schema:
+            properties(value, found)
+    return found
+
+
+class McpContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_workspace_root_and_output_parent_are_refused_plainly(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "workspace"
             root.mkdir()
             (root / "asset.glb").write_bytes(textured_cubes())
-            relative = await self.call(
-                "workspace",
-                d,
-                "godot_review_prepare",
-                {"source": "asset.glb", "directory": "review"},
-            )
+            args = {"source": "asset.glb", "directory": "review"}
+            async with Session("workspace", d) as session:
+                relative = await session.call_tool("godot_review", args)
             self.assertTrue(relative.is_error)
             self.assertIn("absolute", relative.content[0].text)
             self.assertFalse((root / "review").exists())
-            orphan = await self.call(
-                str(root),
-                d,
-                "godot_review_prepare",
-                {"source": "asset.glb", "directory": "missing/review"},
-            )
+            async with Session(root, d, **missing_tools()) as session:
+                orphan = await session.call_tool(
+                    "godot_inspect", {**args, "directory": "missing/inspection"}
+                )
             self.assertTrue(orphan.is_error)
             self.assertEqual(orphan.structured_content["error"]["outcome"], "rejected")
             self.assertNotIn(d, orphan.content[0].text)
 
-    async def test_catalog_validation_and_recovery(self):
+    async def test_three_tools_with_described_strict_inputs(self):
+        with tempfile.TemporaryDirectory() as d:
+            async with Session(d) as session:
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+        self.assertEqual(set(tools), TOOLS)
+        for name, tool in tools.items():
+            self.assertFalse(tool.input_schema.get("additionalProperties", True), name)
+            for prop, schemas in properties(tool.input_schema).items():
+                for schema in schemas:
+                    text = schema.get("description", "")
+                    self.assertTrue(text, f"{name}.{prop}")
+                    self.assertLessEqual(len(text), 120, f"{name}.{prop}")
+            hints = tool.annotations
+            self.assertEqual(hints.read_only_hint, name == "godot_status")
+            self.assertEqual(bool(hints.idempotent_hint), name == "godot_status")
+            self.assertFalse(hints.destructive_hint)
+            self.assertFalse(hints.open_world_hint)
+        for name, fields in (
+            ("godot_status", {"tools", "output"}),
+            ("godot_inspect", {"scene", "motion", "budget", "changes", "reports"}),
+            ("godot_review", {"images", "scene", "bundle", "receipt"}),
+        ):
+            schema = tools[name].output_schema or {}
+            self.assertLessEqual(fields, set(schema.get("properties", {})), name)
+
+    async def test_invalid_requests_are_rejected_without_output(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "asset.glb").write_bytes(textured_cubes())
-            env = dict(os.environ, CAVI_GAME_ART_WORKSPACE=str(root), **missing_tools())
-            command = owned_exec.command(
-                [sys.executable, "-m", "godot_mcp.server"], env=env
-            )
-            params = StdioServerParameters(
-                command=command[0], args=command[1:], env=env
-            )
-            async with (
-                stdio_client(params) as (reader, writer),
-                ClientSession(reader, writer) as session,
-            ):
-                await session.initialize()
-                tools = {t.name: t for t in (await session.list_tools()).tools}
-                self.assertEqual(
-                    set(tools),
-                    {
-                        "godot_status",
-                        "godot_asset_inspect",
-                        "godot_motion_inspect",
-                        "godot_review_prepare",
-                        "godot_review_inspect",
-                        "godot_review_capture",
-                    },
-                )
-                for name, fields in (
-                    ("godot_status", {"CAVI_GODOT_BIN", "CAVI_NODE_BIN"}),
-                    ("godot_review_prepare", {"source_sha256", "state", "view"}),
-                    ("godot_review_inspect", {"state", "cleanup_pending"}),
-                    ("godot_review_capture", {"artifacts", "bundle", "state"}),
-                    ("godot_asset_inspect", {"inputs", "report", "report_sha256"}),
-                    ("godot_motion_inspect", {"config", "report", "report_sha256"}),
-                ):
-                    schema = tools[name].output_schema or {}
-                    self.assertLessEqual(
-                        fields, set(schema.get("properties", {})), name
-                    )
-                for name, tool in tools.items():
-                    self.assertFalse(
-                        tool.input_schema.get("additionalProperties", True), name
-                    )
-                    a = tool.annotations
-                    self.assertIsNotNone(a)
-                    self.assertEqual(
-                        a.read_only_hint,
-                        name in ("godot_status", "godot_review_inspect"),
-                    )
-                    self.assertFalse(a.destructive_hint)
-                    self.assertFalse(a.open_world_hint)
-                    self.assertEqual(
-                        bool(a.idempotent_hint),
-                        name in ("godot_status", "godot_review_inspect"),
-                    )
-                status = await session.call_tool("godot_status", {})
-                self.assertFalse(status.is_error)
-                for name, args in [
+            base = {"source": "asset.glb", "directory": "bad"}
+            async with Session(root, **missing_tools()) as session:
+                for name, args in (
                     ("godot_status", {"surprise": True}),
+                    ("godot_inspect", {**base, "surprise": True}),
+                    ("godot_inspect", {}),
+                    ("godot_inspect", {**base, "budget": {"triangles": -1}}),
+                    ("godot_inspect", {**base, "budget": {"profile": "console"}}),
+                    ("godot_inspect", {**base, "detail": "everything"}),
                     (
-                        "godot_asset_inspect",
-                        {"source": "asset.glb", "directory": "out", "surprise": True},
-                    ),
-                    ("godot_asset_inspect", {}),
-                    ("godot_motion_inspect", {}),
-                    (
-                        "godot_motion_inspect",
+                        "godot_inspect",
                         {
-                            "source": "asset.glb",
-                            "directory": "bad",
-                            "player": "/p",
-                            "animation": "walk",
-                            "normalized_times": [0, True],
+                            **base,
+                            "motion": {"animation": "a", "normalized_times": [0, 0]},
                         },
                     ),
+                    ("godot_inspect", {**base, "source": "../outside.glb"}),
+                    ("godot_inspect", base),
+                    ("godot_review", {}),
+                    ("godot_review", {**base, "views": ["top"]}),
+                    ("godot_review", {**base, "views": ["front", "front"]}),
                     (
-                        "godot_motion_inspect",
-                        {
-                            "source": "asset.glb",
-                            "directory": "bad",
-                            "player": "/p",
-                            "animation": "walk",
-                            "normalized_times": [0, 0],
-                        },
+                        "godot_review",
+                        {**base, "pose": {"animation": "a", "times": [True]}},
                     ),
-                    (
-                        "godot_asset_inspect",
-                        {"source": "../outside.glb", "directory": "out"},
-                    ),
-                    (
-                        "godot_asset_inspect",
-                        {"source": "asset.glb", "directory": "out"},
-                    ),
-                    (
-                        "godot_review_prepare",
-                        {
-                            "source": "asset.glb",
-                            "directory": "extra",
-                            "view": "front",
-                            "surprise": True,
-                        },
-                    ),
-                    ("godot_review_prepare", {}),
-                    (
-                        "godot_review_prepare",
-                        {
-                            "source": "asset.glb",
-                            "directory": "bad-pose",
-                            "pose": {
-                                "player": "/p",
-                                "animation": "walk",
-                                "time_seconds": True,
-                            },
-                        },
-                    ),
-                    (
-                        "godot_review_prepare",
-                        {
-                            "source": "asset.glb",
-                            "directory": "bad-pose",
-                            "pose": {
-                                "player": "/p",
-                                "animation": "walk",
-                                "time_seconds": 1,
-                                "extra": 1,
-                            },
-                        },
-                    ),
-                    (
-                        "godot_review_prepare",
-                        {"source": "asset.glb", "directory": "bad", "view": "wrong"},
-                    ),
-                    (
-                        "godot_asset_inspect",
-                        {
-                            "source": "asset.glb",
-                            "directory": "bad",
-                            "budget": {"triangles": -1},
-                        },
-                    ),
-                    (
-                        "godot_asset_inspect",
-                        {
-                            "source": "asset.glb",
-                            "directory": "bad",
-                            "budget": {"triangles": 10, "surprise": 1},
-                        },
-                    ),
-                    (
-                        "godot_review_prepare",
-                        {
-                            "source": "../outside.glb",
-                            "directory": "bad",
-                            "view": "front",
-                        },
-                    ),
-                ]:
+                    ("godot_review", {**base, "lighting": "night"}),
+                    ("godot_review", base),
+                ):
                     result = await session.call_tool(name, args)
-                    self.assertTrue(result.is_error, name)
+                    self.assertTrue(result.is_error, (name, args))
                     self.assertFalse(result.structured_content["error"]["retry_safe"])
-                prepared = await session.call_tool(
-                    "godot_review_prepare",
-                    {"source": "asset.glb", "directory": "review", "view": "front"},
-                )
-                self.assertFalse(prepared.is_error)
-                inspected = await session.call_tool(
-                    "godot_review_inspect", {"directory": "review"}
-                )
-                self.assertFalse(inspected.is_error)
-                self.assertFalse(inspected.structured_content["cleanup_pending"])
-                for name in ("godot_review_inspect", "godot_review_capture"):
-                    extra = await session.call_tool(
-                        name, {"directory": "review", "surprise": True}
-                    )
-                    self.assertTrue(extra.is_error)
-                    self.assertEqual(
-                        extra.structured_content["error"]["code"], "INVALID_ARGUMENT"
-                    )
-                missing = await session.call_tool(
-                    "godot_review_capture", {"directory": "review"}
-                )
-                self.assertTrue(missing.is_error)
-                (root / "review" / ".capture.pending").write_text(
-                    json.dumps({"kind": "capture_pending"})
+                status = await session.call_tool("godot_status", {})
+            self.assertFalse(status.is_error)
+            tools = status.structured_content["tools"]
+            self.assertEqual(set(tools), set(config.REVIEW_TOOLS))
+            self.assertFalse(tools[config.GODOT]["found"])
+            self.assertTrue(tools[config.GODOT]["fix"])
+            self.assertFalse((root / "bad").exists())
+
+    async def test_status_reports_a_blocked_review_as_pending(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "asset.glb").write_bytes(textured_cubes())
+            from godot_mcp import review
+
+            review.seal(root, "asset.glb", "review")
+            (root / "review" / review.MARKER).write_text(
+                json.dumps({"kind": "capture_pending"})
+            )
+            async with Session(root) as session:
+                status = await session.call_tool(
+                    "godot_status", {"directory": "review"}
                 )
                 blocked = await session.call_tool(
-                    "godot_review_capture", {"directory": "review"}
+                    "godot_review", {"source": "asset.glb", "directory": "review"}
                 )
-                self.assertTrue(blocked.is_error)
-                self.assertEqual(
-                    blocked.structured_content["error"]["code"], "CLEANUP_UNVERIFIED"
+        self.assertEqual(status.structured_content["output"]["state"], "pending")
+        self.assertEqual(status.structured_content["output"]["kind"], "godot-review")
+        error = blocked.structured_content["error"]
+        self.assertEqual(
+            (error["code"], error["outcome"], error["next_action"]),
+            ("CLEANUP_UNVERIFIED", "unknown", "godot_status"),
+        )
+
+
+@unittest.skipUnless(
+    all(config.status()[name]["found"] for name in config.REVIEW_TOOLS),
+    "Godot, its Web template, Chrome and Node are not all installed",
+)
+class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_three_views_are_captured_and_returned_as_pictures(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "asset.glb").write_bytes(textured_cubes(2))
+            async with Session(root) as session:
+                result = await session.call_tool(
+                    "godot_review",
+                    {
+                        "source": "asset.glb",
+                        "directory": "review",
+                        "views": ["front", "three-quarter", "side"],
+                    },
                 )
-                self.assertEqual(
-                    blocked.structured_content["error"]["outcome"], "unknown"
+                status = await session.call_tool(
+                    "godot_status", {"directory": "review"}
                 )
-                self.assertFalse(blocked.structured_content["error"]["retry_safe"])
-                self.assertEqual(
-                    blocked.structured_content["error"]["next_action"],
-                    "godot_review_inspect",
-                )
-                inspection = await session.call_tool(
-                    "godot_review_inspect", {"directory": "review"}
-                )
-                self.assertTrue(inspection.structured_content["cleanup_pending"])
+            self.assertFalse(result.is_error, result.content[0].text)
+            text, *pictures = result.content
+            self.assertEqual(json.loads(text.text), result.structured_content)
+            self.assertEqual([p.mime_type for p in pictures], ["image/png"] * 3)
+            self.assertEqual(len({p.data for p in pictures}), 3)
+            images = result.structured_content["images"]
+            self.assertEqual(
+                [i["view"] for i in images], ["front", "three-quarter", "side"]
+            )
+            for image in images:
+                self.assertEqual((root / image["image"]).read_bytes()[:4], b"\x89PNG")
+            self.assertEqual(result.structured_content["scene"]["textured_surfaces"], 2)
+            self.assertEqual(status.structured_content["output"]["state"], "complete")

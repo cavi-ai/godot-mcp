@@ -411,9 +411,12 @@ def compare(before, after):
     """What changed between two scene reports."""
     old, new = metrics(before), metrics(after)
 
-    def size(report):
-        return (
-            None if report["qa"]["bounds"] is None else report["qa"]["bounds"]["size"]
+    bounds = [report["qa"]["bounds"] for report in (before, after)]
+    bounds_changes = {}
+    for field in ("size", "position"):
+        previous, current = [box[field] if box is not None else None for box in bounds]
+        bounds_changes[f"bounds_{field}"] = (
+            None if previous == current else [previous, current]
         )
 
     def clips(report):
@@ -429,9 +432,7 @@ def compare(before, after):
 
     changes = {
         "metrics": {key: [old[key], new[key]] for key in old if old[key] != new[key]},
-        "bounds_size": None
-        if size(before) == size(after)
-        else [size(before), size(after)],
+        **bounds_changes,
         "meshes": differences(by_node(before), by_node(after)),
         "materials": differences(materials(before), materials(after)),
         "clips": differences(clips(before), clips(after)),
@@ -440,7 +441,7 @@ def compare(before, after):
     }
     changes["identical"] = (
         not changes["metrics"]
-        and changes["bounds_size"] is None
+        and not any(bounds_changes.values())
         and not any(
             names
             for key in ("meshes", "materials", "clips")

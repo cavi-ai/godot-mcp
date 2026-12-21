@@ -290,7 +290,9 @@ def raw_glb(document):
     )
 
 
-def textured_cubes(count=1, slide=None, size=1.0, flawed=False, image=None):
+def textured_cubes(
+    count=1, slide=None, size=1.0, flawed=False, image=None, *, x_offset=0
+):
     """A small embedded-texture fixture; multiple nodes share one cube mesh.
 
     ``slide`` names a one-second clip moving the first cube from x = 0 to x = 1.
@@ -349,7 +351,11 @@ def textured_cubes(count=1, slide=None, size=1.0, flawed=False, image=None):
         "scene": 0,
         "scenes": [{"nodes": list(range(count))}],
         "nodes": [
-            {"name": f"Cube{i}", "mesh": 0, "translation": [i * 1.4 * size, 0, 0]}
+            {
+                "name": f"Cube{i}",
+                "mesh": 0,
+                "translation": [i * 1.4 * size + x_offset, 0, 0],
+            }
             for i in range(count)
         ],
         "meshes": [

@@ -145,22 +145,32 @@ def seal(
         "source_sha256": files.digest(src, glb.LIMIT),
         **request,
     }
-    held = outputs.inside(root, directory)
-    if (held / "review.json").is_file() and (held / "owner.json").is_file():
-        if files.load_json(held / "owner.json") == owner:
+    dest = outputs.inside(root, directory)
+    owner_path = dest / "owner.json"
+    new = not owner_path.is_file()
+    if new:
+        dest = outputs.new(root, directory)
+        dest.mkdir()
+    with capture_lock(dest):
+        if not new and files.load_json(owner_path) != owner:
+            raise ValueError(
+                "The directory holds a review of another source or request; choose a new one"
+            )
+        if not new and not awaiting_receipt(dest):
             return
-        raise ValueError(
-            "The directory holds a review of another source or request; choose a new one"
-        )
-    dest = outputs.new(root, directory)
-    dest.mkdir()
-    try:
-        journal.write_json(dest / "owner.json", owner)
-        journal.write_json(dest / "review.json", {**owner, "state": "prepared"})
-    except Exception as exc:
-        raise OperationUnknown(
-            "The request was not recorded; inspect the output directory"
-        ) from exc
+        try:
+            if new:
+                journal.write_json(owner_path, owner)
+            journal.write_json(dest / "review.json", {**owner, "state": "prepared"})
+        except Exception as exc:
+            raise OperationUnknown(
+                "The request was not recorded; inspect the output directory"
+            ) from exc
+
+
+def awaiting_receipt(dest):
+    """Only the initial ownership record may precede the first receipt."""
+    return not any(marked(dest / name) for name in ("review.json", MARKER, "attempts"))
 
 
 def input_snapshot(root, receipt, tools):
@@ -174,11 +184,14 @@ def input_snapshot(root, receipt, tools):
     }
 
 
-def verify(root, directory):
+def verify(root, directory, *, allow_unprepared=False):
     """The review's receipt, refused when its request, source, tools or files changed."""
     dest = outputs.inside(root, directory)
-    receipt = files.load_json(dest / "review.json")
     owner = files.load_json(dest / "owner.json")
+    if allow_unprepared and awaiting_receipt(dest) and isinstance(owner, dict):
+        receipt = {**owner, "state": "prepared"}
+    else:
+        receipt = files.load_json(dest / "review.json")
     if (
         not isinstance(receipt, dict)
         or receipt.get("kind") != KIND
@@ -408,13 +421,21 @@ def review(root, source, directory, **request):
     return capture(root, directory)
 
 
-def capture(root, directory):
-    """The captured receipt of a sealed review, rendering it if it has none."""
-    dest = outputs.inside(root, directory)
+@contextmanager
+def capture_lock(dest):
     lock = FileLock(dest / ".capture.lock", follow=False)
     if not lock.acquire(blocking=False):
         raise ValueError("A capture is already active")
     try:
+        yield
+    finally:
+        lock.release()
+
+
+def capture(root, directory):
+    """The captured receipt of a sealed review, rendering it if it has none."""
+    dest = outputs.inside(root, directory)
+    with capture_lock(dest):
         receipt = verify(root, directory)
         marker = dest / MARKER
         if marked(marker):
@@ -441,8 +462,6 @@ def capture(root, directory):
         finally:
             if verified:
                 marker.unlink()
-    finally:
-        lock.release()
 
 
 @contextmanager
@@ -596,7 +615,7 @@ def result(receipt, directory):
 
 def status(root, directory):
     """Whether a review was captured, can be captured, or may still be running."""
-    receipt = verify(root, directory)
+    receipt = verify(root, directory, allow_unprepared=True)
     dest = outputs.inside(root, directory)
     marker = dest / MARKER
     found = {"state": "complete" if receipt["state"] == "captured" else "incomplete"}

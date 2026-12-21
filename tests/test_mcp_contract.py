@@ -184,19 +184,25 @@ class McpContractTests(unittest.IsolatedAsyncioTestCase):
     "Godot, its Web template, Chrome and Node are not all installed",
 )
 class CaptureTests(unittest.IsolatedAsyncioTestCase):
-    async def test_three_views_are_captured_and_returned_as_pictures(self):
+    async def test_interrupted_review_resumes_and_returns_three_pictures(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "asset.glb").write_bytes(textured_cubes(2))
+            request = {
+                "source": "asset.glb",
+                "directory": "review",
+                "views": ["front", "three-quarter", "side"],
+            }
+            review.seal(root, **request)
+            (root / "review" / "review.json").unlink()
             async with Session(root) as session:
-                result = await session.call_tool(
-                    "godot_review",
-                    {
-                        "source": "asset.glb",
-                        "directory": "review",
-                        "views": ["front", "three-quarter", "side"],
-                    },
+                interrupted = await session.call_tool(
+                    "godot_status", {"directory": "review"}
                 )
+                self.assertEqual(
+                    interrupted.structured_content["output"]["state"], "incomplete"
+                )
+                result = await session.call_tool("godot_review", request)
                 status = await session.call_tool(
                     "godot_status", {"directory": "review"}
                 )

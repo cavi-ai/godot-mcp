@@ -84,7 +84,7 @@ class Fakes:
         self.tool = root / "tool"
         self.tool.write_text("tool")
 
-    def run(self, command, timeout, evidence, label):
+    def run(self, command, timeout, evidence, label, *, stop_on_godot_error=False):
         self.labels.append(label)
         for stream in ("stdout", "stderr"):
             (Path(evidence) / f"{label}.{stream}").write_text("")
@@ -568,6 +568,16 @@ class CaptureTests(ReviewCase):
 
 
 class CheckpointTests(ReviewCase):
+    def test_owner_only_checkpoint_can_resume_only_the_same_request(self):
+        receipt = self.seal()
+        path = self.root / "review" / "review.json"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "another source or request"):
+            self.seal(views=["side"])
+        self.assertFalse(path.exists())
+        self.assertEqual(output_status(self.root, "review")["state"], "incomplete")
+        self.assertEqual(self.seal(), receipt)
+
     def test_safe_interruption_retries_and_preserves_attempts(self):
         receipt = self.seal()
         attempts = self.root / "review" / "attempts"

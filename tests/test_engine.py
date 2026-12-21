@@ -145,6 +145,18 @@ class EngineTests(unittest.TestCase):
             self.assertAlmostEqual(actual, expected, places=5)
         self.assertFalse(changes["identical"])
 
+    def test_baseline_detects_translation_without_a_size_change(self):
+        self.inspect(textured_cubes(), "before")
+        receipt, _ = self.inspect(
+            textured_cubes(x_offset=2), "shifted", baseline="before"
+        )
+        changes = receipt["changes"]
+        self.assertFalse(changes["identical"])
+        self.assertIsNone(changes["bounds_size"])
+        self.assertEqual(
+            changes["bounds_position"], [[-0.5, -0.5, -0.5], [1.5, -0.5, -0.5]]
+        )
+
     def test_webp_and_ktx2_textures_import(self):
         for name, image in (
             ("webp", ("image/webp", webp(), "EXT_texture_webp")),

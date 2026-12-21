@@ -3,8 +3,10 @@
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from cavi_mcp_core.contracts import OperationUnknown
 
 MAX_RSS_KIB = 32 * 1024 * 1024
 ERRORS_SHOWN = 5
+GODOT_ERROR = "ERROR:"
 
 
 class CleanupUnverified(OperationUnknown):
@@ -22,7 +25,40 @@ class CleanupUnverified(OperationUnknown):
         super().__init__(message, code="CLEANUP_UNVERIFIED")
 
 
-def run(command, timeout, evidence, label):
+@contextmanager
+def watch_godot_errors(stdout, stderr):
+    """Request supervisor cancellation when either log starts reporting an error."""
+    with tempfile.TemporaryDirectory(prefix=".godot-watch-", dir=stdout.parent) as temp:
+        cancel = Path(temp) / "cancel"
+        done = threading.Event()
+        marker = GODOT_ERROR.encode()
+
+        def watch():
+            offsets = dict.fromkeys((stdout, stderr), 0)
+            while not done.wait(0.05):
+                for path, offset in offsets.items():
+                    try:
+                        with path.open("rb") as stream:
+                            stream.seek(offset)
+                            chunk = stream.read(64 * 1024)
+                            # Keep enough overlap to catch a split marker.
+                            offsets[path] = max(0, stream.tell() - len(marker) + 1)
+                    except FileNotFoundError:
+                        continue
+                    if marker in chunk:
+                        cancel.touch()
+                        return
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            yield cancel
+        finally:
+            done.set()
+            watcher.join()
+
+
+def run(command, timeout, evidence, label, *, stop_on_godot_error=False):
     """Run ``command`` in its own process group and return its output.
 
     The output, exit status and cleanup result stay in ``evidence`` as ``label.*``.
@@ -31,16 +67,19 @@ def run(command, timeout, evidence, label):
     evidence = Path(evidence).resolve()
     out, err = evidence / f"{label}.stdout", evidence / f"{label}.stderr"
     started = datetime.now(UTC).isoformat()
-    result = supervision.run_group(
-        command,
-        cwd=str(evidence),
-        env=dict(os.environ),
-        stdout=out,
-        stderr=err,
-        max_seconds=timeout,
-        max_rss_kib=MAX_RSS_KIB,
-        minimum_available_kib=0,
-    )
+    watch = watch_godot_errors(out, err) if stop_on_godot_error else nullcontext()
+    with watch as cancel:
+        result = supervision.run_group(
+            command,
+            cwd=str(evidence),
+            env=dict(os.environ),
+            stdout=out,
+            stderr=err,
+            max_seconds=timeout,
+            max_rss_kib=MAX_RSS_KIB,
+            minimum_available_kib=0,
+            cancel=cancel,
+        )
     try:
         journal.write_json(
             evidence / f"{label}.json",
@@ -75,7 +114,7 @@ def godot_errors(evidence, label):
             found += [
                 line.strip()[:500]
                 for line in path.read_text(errors="replace").splitlines()
-                if "ERROR:" in line
+                if GODOT_ERROR in line
             ]
     return list(dict.fromkeys(found))[:ERRORS_SHOWN]
 
@@ -104,7 +143,7 @@ def run_godot(command, timeout, evidence, label):
     """``run`` for Godot, which can print an error and still exit normally."""
     failure = output = None
     try:
-        output = run(command, timeout, evidence, label)
+        output = run(command, timeout, evidence, label, stop_on_godot_error=True)
     except CleanupUnverified:
         raise
     except RuntimeError as exc:

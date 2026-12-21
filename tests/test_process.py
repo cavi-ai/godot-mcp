@@ -63,6 +63,18 @@ class RunTests(unittest.TestCase):
             process.failure(self.root, ("godot",)), "ERROR: Clip not found: Run"
         )
 
+    def test_godot_errors_stop_a_process_that_keeps_running(self):
+        log = self.root / "engine.log"
+        log.write_text("ERROR: Clip not found: Run\n")
+        with self.assertRaisesRegex(
+            RuntimeError, "Godot reported ERROR: Clip not found"
+        ):
+            process.run_godot(["tail", "-f", log], 4, self.root, "godot")
+        record = json.loads((self.root / "godot.json").read_text())
+        self.assertEqual(record["error"], "Process execution cancelled")
+        self.assertIsNone(record["cleanup_error"])
+        self.assertTrue(gone(record["pid"]))
+
     def test_uncertain_cleanup_wins_over_a_failed_evidence_write(self):
         result = {
             "pid": 1,

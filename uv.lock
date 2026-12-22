@@ -34,7 +34,7 @@ wheels = [
 
 [[package]]
 name = "cavi-godot-mcp"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -59,15 +59,15 @@ dev = [{ name = "ruff", specifier = ">=0.14,<1" }]
 
 [[package]]
 name = "cavi-mcp-core"
-version = "0.1.8"
+version = "0.1.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/86/714874acaee04cf186ee1c8cf234d538b1c7d6ef437b69daa9300a297895/cavi_mcp_core-0.1.8.tar.gz", hash = "sha256:dd3e1fc260748969ee805d86146f9a3b93f48ee18afc62a4e9704ab163308589", size = 97111, upload-time = "2026-11-19T17:42:21.727Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/28/fd/9fe9b97be49f48adb70929702bf943891044acebaec885cf60871f970b8c/cavi_mcp_core-0.1.9.tar.gz", hash = "sha256:88a14c051abd17df02fc6e5fcebeb2c568aadf0fad2ce1ab1aab53421fdc9be5", size = 129818, upload-time = "2026-12-20T20:05:10.812Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/fa/e53b26be600ee206a6c0f70ea7ad7266730182fccb1080a6ca205f9d6b24/cavi_mcp_core-0.1.8-py3-none-any.whl", hash = "sha256:8c902e9ad907c987b1b677030c32a96bac165f0bac593cc93e0304c22b770fc7", size = 55761, upload-time = "2026-11-19T17:42:19.737Z" },
+    { url = "https://files.pythonhosted.org/packages/14/6e/337b7d9364b81dde8d8c23588369c9cafa2488a928a82929502fb42e8ecf/cavi_mcp_core-0.1.9-py3-none-any.whl", hash = "sha256:e4f34d304dc1cbdced554b6aef81ae65712fedb0e800e288d46997695e655399", size = 56910, upload-time = "2026-12-20T20:05:09.679Z" },
 ]
 
 [package.optional-dependencies]

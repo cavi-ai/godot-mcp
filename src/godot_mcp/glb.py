@@ -197,7 +197,7 @@ def _dropped_material_name(name):
 
 
 def dropped_material_extensions(document):
-    """Sorted ``KHR_materials_*`` names Godot 4.7 does not map onto the material."""
+    """Sorted ``KHR_materials_*`` names Godot 4.7 and 4.8 do not map onto the material."""
     found = set()
     used = document.get("extensionsUsed")
     if isinstance(used, list):

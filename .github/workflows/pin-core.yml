@@ -19,12 +19,16 @@ jobs:
   pin:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      BASE_BRANCH: main
     permissions:
       contents: write # push the pin branch
       pull-requests: write # open the pin pull request
       actions: write # start CI on the pin branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_BRANCH }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.15"
@@ -45,24 +49,76 @@ jobs:
             echo "body=- cavi-mcp-core $from -> $to" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.sync.outputs.branch
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.sync.outputs.branch }}
           TITLE: ${{ steps.sync.outputs.title }}
           BODY: ${{ steps.sync.outputs.body }}
         run: |
-          if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null; then
-            echo "$BRANCH already proposed"; exit 0
+          open_prs() {
+            gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=open -F per_page=100
+          }
+          pin_prs() {
+            jq -c --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE_BRANCH" '
+              .[][]
+              | select(.base.ref == $base and .head.repo.full_name == $repo)
+              | select(.user.login == "github-actions[bot]" and (.head.ref | startswith("bot/pin-core-")))
+              | select(.title == ("chore: pin cavi-mcp-core " + (.head.ref | ltrimstr("bot/pin-core-"))))
+            '
+          }
+
+          branch_ref="refs/heads/$BRANCH"
+          remote_branch=$(git ls-remote --refs origin "$branch_ref")
+          if [ -z "$remote_branch" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$BRANCH"
+            git add uv.lock
+            git commit -q -m "$TITLE"
+            git push -q origin "$branch_ref"
+            head_sha=$(git rev-parse HEAD)
+          else
+            git fetch -q --depth=1 origin "$branch_ref"
+            head_sha=$(git rev-parse FETCH_HEAD)
+            lock_only=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_BRANCH...$head_sha" \
+              --jq '.ahead_by == 1 and ([.files[] | .filename] == ["uv.lock"])')
+            remote_lock=$(git rev-parse "$head_sha:uv.lock")
+            local_lock=$(git hash-object uv.lock)
+            if [ "$lock_only" != true ] || [ "$remote_lock" != "$local_lock" ]; then
+              echo "Existing branch $BRANCH does not match the lock update from $BASE_BRANCH." >&2
+              exit 1
+            fi
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
-          git add uv.lock
-          git commit -q -m "$TITLE"
-          git push -q origin "$BRANCH"
-          for old in $(gh pr list --state open --json number,headRefName -q '.[] | select(.headRefName | startswith("bot/pin-core-")) | .number'); do
-            gh pr close "$old" --delete-branch --comment "Superseded by a newer cavi-mcp-core pin."
-          done
-          gh pr create --head "$BRANCH" --title "$TITLE" --body "$BODY"
-          # A pull request opened with the workflow token starts no workflow, so CI is started on its branch.
-          gh workflow run ci.yml --ref "$BRANCH"
+
+          pins=$(open_prs | pin_prs)
+          pr=$(jq -r --arg branch "$BRANCH" 'select(.head.ref == $branch) | .number' <<< "$pins")
+          if [ -z "$pr" ]; then
+            pr=$(gh api --method POST "repos/$GITHUB_REPOSITORY/pulls" \
+              -f base="$BASE_BRANCH" -f head="$BRANCH" -f title="$TITLE" -f body="$BODY" --jq .number)
+          fi
+
+          # Dispatch CI directly so a workflow-authored PR does not need someone to approve its CI run.
+          ci_run=$(gh run list --workflow ci.yml --branch "$BRANCH" --commit "$head_sha" \
+            --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$ci_run" ]; then
+            gh workflow run ci.yml --ref "$BRANCH"
+          fi
+
+          prs=$(open_prs)
+          pins=$(pin_prs <<< "$prs")
+          superseded=$(jq -r --argjson pr "$pr" 'select(.number < $pr) | [.number, .head.ref] | @tsv' <<< "$pins")
+          while IFS=$'\t' read -r old branch; do
+            [ -n "$old" ] || continue
+            shared_branch=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" --argjson old "$old" '
+              any(.[][]; .number != $old and
+                ((.head.repo.full_name == $repo and .head.ref == $branch) or
+                 (.base.repo.full_name == $repo and .base.ref == $branch)))
+            ' <<< "$prs")
+            close_args=()
+            if [ "$shared_branch" = false ]; then
+              close_args+=(--delete-branch)
+            fi
+            gh pr close "$old" "${close_args[@]}" --comment "Superseded by a newer cavi-mcp-core pin."
+          done <<< "$superseded"
